@@ -1,0 +1,278 @@
+asyncapi: 3.0.0
+info:
+  title: Eventos de asignación de proyectos
+  version: 1.0.0
+  description: |
+    Eventos de dominio que publica **Asignaciones** en el bus de mensajes y que consumen
+    **Proyectos**, **Tareas** y **Revisiones** para mantener su copia local de la relación
+    proyecto → profesor.
+
+    Contrato anterior a la implementación (C1). Los ejemplos de los mensajes son
+    ejecutables: `pruebas/contratos/test_contratos_ejemplos.py` los valida contra su esquema
+    y comprueba que su firma es correcta.
+
+    ## Entrega
+
+    - El productor publica en el bus; el bus entrega cada evento con `POST` HTTP al
+      suscriptor, con el sobre como cuerpo JSON y la cabecera `X-Correlation-Id`.
+    - **Confirmación:** un `2xx` confirma el mensaje.
+    - **Fallo transitorio** (`5xx`, timeout, sin conexión): el bus reintenta con espera
+      exponencial más jitter hasta `MAX_RETRIES` y después lo manda a la cola de mensajes
+      muertos (DLQ).
+    - **Mensaje rechazado** (`4xx`, por ejemplo firma inválida o cuerpo malformado): no se
+      reintenta, va directo a la DLQ. El consumidor responde `401` si la firma es inválida
+      y `400` si el sobre no cumple el esquema.
+    - La entrega es **al menos una vez**: pueden llegar duplicados y desordenados.
+
+    ## Reglas del consumidor
+
+    1. **Idempotencia:** descartar (y confirmar con `2xx`) todo evento cuyo `id` ya procesó.
+    2. **Orden:** para cada `data.proyectoId` se guarda la `secuencia` del último evento
+       aplicado y se descarta (con `2xx`) el que llega con `secuencia` menor o igual.
+    3. **Firma:** verificar `signature` antes de hacer nada con el evento.
+    4. **Carga inicial:** al arrancar, cargar el estado con `GET /interno/asignaciones`
+       (contrato `asignaciones.yaml`) y aplicar después los eventos con las reglas 1 y 2.
+
+    ## Sobre común
+
+    Todos los eventos llevan `id`, `secuencia`, `type`, `version`, `occurredAt`,
+    `correlationId`, `data` y `signature`.
+
+    `secuencia` es **por proyecto** (`data.proyectoId`), no por asignación: un proyecto
+    puede tener una asignación cancelada y otra nueva después, y una secuencia por
+    asignación haría que el consumidor descartara la nueva.
+
+    ## Firma
+
+    `signature = "sha256=" + hex(HMAC-SHA256(secreto, forma_canónica))`, donde la forma
+    canónica es el sobre **sin** el campo `signature`, serializado como JSON con:
+
+    - las claves de todos los objetos ordenadas alfabéticamente (por punto de código),
+    - sin espacios ni saltos de línea (`,` y `:` como únicos separadores),
+    - codificación UTF-8 sin escapar los caracteres no ASCII,
+    - solo enteros como números (sin decimales ni notación científica).
+
+    Python: `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+    JavaScript: serializar con las claves ordenadas de forma recursiva, porque
+    `JSON.stringify` mantiene el orden de inserción. El secreto es `HMAC_SECRET` y se
+    compara la firma en tiempo constante.
+
+    ## Evolución
+
+    Un cambio compatible (campo opcional nuevo) mantiene `version`. Uno incompatible sube
+    `version` y durante la transición se publican las dos versiones.
+defaultContentType: application/json
+servers:
+  bus:
+    host: esb:5000
+    protocol: http
+    description: Bus de mensajes propio. El puerto es provisional y se fija en docker-compose.
+channels:
+  ProyectoAsignado:
+    address: ProyectoAsignado
+    description: Topic de las asignaciones confirmadas.
+    messages:
+      ProyectoAsignado:
+        $ref: '#/components/messages/ProyectoAsignado'
+  AsignacionCancelada:
+    address: AsignacionCancelada
+    description: Topic de las asignaciones canceladas (la saga se compensó).
+    messages:
+      AsignacionCancelada:
+        $ref: '#/components/messages/AsignacionCancelada'
+operations:
+  publicarProyectoAsignado:
+    action: send
+    channel:
+      $ref: '#/channels/ProyectoAsignado'
+    summary: Asignaciones publica la asignación confirmada
+    description: Paso 5 de la saga, cuando la asignación pasa a CONFIRMADA.
+    messages:
+      - $ref: '#/channels/ProyectoAsignado/messages/ProyectoAsignado'
+  recibirProyectoAsignado:
+    action: receive
+    channel:
+      $ref: '#/channels/ProyectoAsignado'
+    summary: Proyectos, Tareas y Revisiones guardan proyecto → profesor
+    description: Cada consumidor aplica las reglas del consumidor (idempotencia, orden y firma).
+    messages:
+      - $ref: '#/channels/ProyectoAsignado/messages/ProyectoAsignado'
+  publicarAsignacionCancelada:
+    action: send
+    channel:
+      $ref: '#/channels/AsignacionCancelada'
+    summary: Asignaciones publica la cancelación
+    description: Compensación del paso 1 de la saga, cuando algún paso falla.
+    messages:
+      - $ref: '#/channels/AsignacionCancelada/messages/AsignacionCancelada'
+  recibirAsignacionCancelada:
+    action: receive
+    channel:
+      $ref: '#/channels/AsignacionCancelada'
+    summary: Proyectos, Tareas y Revisiones retiran proyecto → profesor
+    description: Si no hay relación guardada para esa asignación, se ignora sin error.
+    messages:
+      - $ref: '#/channels/AsignacionCancelada/messages/AsignacionCancelada'
+components:
+  messages:
+    ProyectoAsignado:
+      name: ProyectoAsignado
+      title: Proyecto asignado a un profesor
+      summary: La asignación se ha confirmado; el profesor ya supervisa el proyecto.
+      contentType: application/json
+      correlationId:
+        location: '$message.payload#/correlationId'
+      payload:
+        $ref: '#/components/schemas/EventoProyectoAsignado'
+      examples:
+        - name: asignacionConfirmada
+          summary: prof-01 supervisa el proyecto de alum-03
+          payload:
+            id: 0b6c2f1e-7a3d-4c58-9e41-5d8a1f3b6c70
+            secuencia: 1
+            type: ProyectoAsignado
+            version: 1
+            occurredAt: '2026-12-10T10:15:02Z'
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+            data:
+              asignacionId: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+              proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              profesorId: prof-01
+              alumnoId: alum-03
+            signature: sha256=fc2eba6899e1f188a6d374ebc189b497598620fd311daf3feed1eea6dcaa1de2
+    AsignacionCancelada:
+      name: AsignacionCancelada
+      title: Asignación cancelada
+      summary: La saga se ha compensado; el proyecto no tiene profesor por esta asignación.
+      contentType: application/json
+      correlationId:
+        location: '$message.payload#/correlationId'
+      payload:
+        $ref: '#/components/schemas/EventoAsignacionCancelada'
+      examples:
+        - name: sinCupo
+          summary: prof-02 no tenía cupo
+          payload:
+            id: 6e1a9d34-0c7b-4f82-b5a3-9d2e7c4f1a08
+            secuencia: 1
+            type: AsignacionCancelada
+            version: 1
+            occurredAt: '2026-12-10T10:20:01Z'
+            correlationId: 8a3c5e17-2d9b-4f60-a1e4-7b0d6c2f9e35
+            data:
+              asignacionId: 9a4e1d70-2b8c-4f35-a7d6-5e0c3b19f822
+              proyectoId: 1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96
+              profesorId: prof-02
+              alumnoId: null
+              motivo: CUPO_AGOTADO
+            signature: sha256=0e26cf83322fc052f70bcf3bedfd6f9d0d50a9cca7969f25baaebf0a2491d19f
+  schemas:
+    EventoId:
+      type: string
+      format: uuid
+      description: Identificador único del evento. Los consumidores lo usan para descartar duplicados.
+    Secuencia:
+      type: integer
+      minimum: 1
+      description: Número de orden del evento dentro de su proyecto (`data.proyectoId`). Empieza en 1.
+    VersionEvento:
+      type: integer
+      const: 1
+    Instante:
+      type: string
+      format: date-time
+    CorrelacionId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Identificador de correlación de la petición que originó el evento.
+    Firma:
+      type: string
+      pattern: '^sha256=[0-9a-f]{64}$'
+      description: HMAC-SHA256 del sobre sin este campo, en su forma canónica (ver descripción del contrato).
+    IdUsuario:
+      type: string
+      minLength: 1
+      maxLength: 64
+    EventoProyectoAsignado:
+      type: object
+      additionalProperties: false
+      required: [id, secuencia, type, version, occurredAt, correlationId, data, signature]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventoId'
+        secuencia:
+          $ref: '#/components/schemas/Secuencia'
+        type:
+          type: string
+          const: ProyectoAsignado
+        version:
+          $ref: '#/components/schemas/VersionEvento'
+        occurredAt:
+          $ref: '#/components/schemas/Instante'
+        correlationId:
+          $ref: '#/components/schemas/CorrelacionId'
+        data:
+          type: object
+          additionalProperties: false
+          required: [asignacionId, proyectoId, profesorId, alumnoId]
+          properties:
+            asignacionId:
+              type: string
+              format: uuid
+            proyectoId:
+              type: string
+              format: uuid
+            profesorId:
+              $ref: '#/components/schemas/IdUsuario'
+            alumnoId:
+              $ref: '#/components/schemas/IdUsuario'
+        signature:
+          $ref: '#/components/schemas/Firma'
+    EventoAsignacionCancelada:
+      type: object
+      additionalProperties: false
+      required: [id, secuencia, type, version, occurredAt, correlationId, data, signature]
+      properties:
+        id:
+          $ref: '#/components/schemas/EventoId'
+        secuencia:
+          $ref: '#/components/schemas/Secuencia'
+        type:
+          type: string
+          const: AsignacionCancelada
+        version:
+          $ref: '#/components/schemas/VersionEvento'
+        occurredAt:
+          $ref: '#/components/schemas/Instante'
+        correlationId:
+          $ref: '#/components/schemas/CorrelacionId'
+        data:
+          type: object
+          additionalProperties: false
+          required: [asignacionId, proyectoId, profesorId, alumnoId, motivo]
+          properties:
+            asignacionId:
+              type: string
+              format: uuid
+            proyectoId:
+              type: string
+              format: uuid
+            profesorId:
+              $ref: '#/components/schemas/IdUsuario'
+            alumnoId:
+              description: Es null si la saga falló antes de conocer al dueño del proyecto (antes del paso 3).
+              oneOf:
+                - $ref: '#/components/schemas/IdUsuario'
+                - type: 'null'
+            motivo:
+              type: string
+              description: Mismo catálogo que `motivoCancelacion` en `asignaciones.yaml`.
+              enum:
+                - CUPO_AGOTADO
+                - PROFESORADO_NO_DISPONIBLE
+                - PROYECTO_NO_ASIGNABLE
+                - TAREAS_NO_DISPONIBLES
+                - ERROR_INTERNO
+        signature:
+          $ref: '#/components/schemas/Firma'

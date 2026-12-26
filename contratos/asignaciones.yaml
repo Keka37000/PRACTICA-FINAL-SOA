@@ -1,0 +1,673 @@
+openapi: 3.1.0
+info:
+  title: API de Asignaciones
+  version: 1.0.0
+  summary: Profesor supervisor de cada proyecto y orquestación de la saga de asignación.
+  description: |
+    Servicio **Asignaciones**. Registra qué profesor supervisa cada proyecto y orquesta la
+    saga de asignación (ver la tabla de pasos y compensaciones más abajo).
+
+    Contrato anterior a la implementación (C1). Todo cambio incompatible se hace con una
+    versión nueva que convive con esta (ver `contratos/README.md`).
+
+    ## Autenticación y autorización
+
+    Todas las rutas salvo `/health` exigen `Authorization: Bearer <JWT>` (RS256, verificado
+    por el servicio: firma, algoritmo, caducidad, emisor y audiencia). Además de los scopes,
+    el servicio comprueba que el recurso pertenece al usuario del token (`sub`).
+
+    | Operación | Alumno | Profesor | Admin | Scope |
+    |---|---|---|---|---|
+    | `POST /asignaciones` | No (403) | No (403) | Sí | `asignaciones.write` |
+    | `GET /asignaciones` | Las de sus proyectos | Las suyas | Todas | `asignaciones.read` |
+    | `GET /asignaciones/{id}` | Solo si es de su proyecto | Solo si es suya | Sí | `asignaciones.read` |
+    | `GET /interno/asignaciones` | No (403) | No (403) | No (403) | `asignaciones.sync` (token de servicio) |
+
+    Un recurso ajeno responde siempre **403**, nunca 404 (decisión de autorización).
+    El límite de uso por API Key (**429**) lo aplica el gateway, no este servicio.
+
+    ## Asignación asíncrona
+
+    `POST /asignaciones` valida y crea la asignación y responde **202** con estado
+    `PENDIENTE`. La saga se ejecuta después y el estado final (`CONFIRMADA` o `CANCELADA`)
+    se consulta con `GET /asignaciones/{id}`. Así la saga puede retomarse tras un reinicio
+    del servicio sin que el cliente quede esperando.
+
+    | Paso | Servicio | Acción | Compensación |
+    |---|---|---|---|
+    | 1 `crear_asignacion` | Asignaciones | Crea la asignación en PENDIENTE | CANCELADA y publica `AsignacionCancelada` |
+    | 2 `reservar_cupo` | Profesorado (vía fachada) | `reservarCupo` | `liberarCupo` |
+    | 3 `asignar_proyecto` | Proyectos | ENTREGADO → ASIGNADO | Vuelve a ENTREGADO |
+    | 4 `abrir_plan_tareas` | Tareas | Abre el plan de tareas | Elimina el plan |
+    | 5 `confirmar` | Asignaciones | CONFIRMADA y publica `ProyectoAsignado` | — (último paso) |
+
+    Una asignación `CONFIRMADA` no se puede cambiar. Un proyecto tiene como máximo una
+    asignación `PENDIENTE` o `CONFIRMADA`; tras una `CANCELADA` se puede volver a asignar.
+
+    `alumnoId` se desconoce al crear la asignación: lo devuelve Proyectos en el paso 3.
+
+    ## Eventos
+
+    Publica `ProyectoAsignado` y `AsignacionCancelada` (contrato `eventos.yaml`).
+    `secuencia` es el número del último evento publicado para el proyecto de la
+    asignación (0 mientras no se ha publicado ninguno).
+
+    ## Convenciones comunes
+
+    - **Correlación:** el cliente puede enviar `X-Correlation-Id`; si no lo envía, se genera
+      uno. Toda respuesta (también los errores) lo devuelve en la cabecera
+      `X-Correlation-Id`, y en el cuerpo de los errores.
+    - **Errores:** formato común `{code, message, correlationId}`. `code` es una constante
+      estable en MAYÚSCULAS_CON_GUIONES_BAJOS; `message` es legible.
+    - **Validación:** los errores de formato del cuerpo o de los parámetros responden
+      **400**. El **422** se reserva para el error semántico de un profesor inexistente o
+      que no es profesor. (Ojo en FastAPI: su validación responde 422 por defecto y hay
+      que reemplazarla por 400.)
+    - **Idempotencia:** `POST /asignaciones` exige `Idempotency-Key`. La misma clave con el
+      mismo cuerpo devuelve la respuesta original sin crear otra asignación; con otro
+      cuerpo, 409.
+  contact:
+    name: Equipo de la práctica final SOA
+servers:
+  - url: http://asignaciones:{puerto}
+    description: Red interna de Docker. Los clientes entran por el gateway, no por aquí. El puerto es provisional y se fija en docker-compose.
+    variables:
+      puerto:
+        default: '8002'
+tags:
+  - name: Asignaciones
+  - name: Interno
+    description: Solo para otros servicios. El gateway no publica estas rutas.
+  - name: Operación
+security:
+  - bearerAuth: []
+paths:
+  /asignaciones:
+    post:
+      tags: [Asignaciones]
+      operationId: crearAsignacion
+      summary: Asigna un profesor a un proyecto entregado
+      description: |
+        Solo el administrador. Antes de crear nada comprueba, consultando el sistema de
+        profesorado a través de la fachada, que `profesorId` es un profesor. Si es así crea
+        la asignación en `PENDIENTE` y lanza la saga.
+
+        Si el sistema de profesorado no responde en esa comprobación (timeout o
+        cortocircuito abierto) no se crea nada y se responde 503 con `Retry-After`.
+        Si falla un paso posterior de la saga, la asignación termina en `CANCELADA` con su
+        `motivoCancelacion`.
+      security:
+        - bearerAuth: [asignaciones.write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NuevaAsignacion'
+            examples:
+              asignarProfesor:
+                summary: El admin asigna a prof-01 un proyecto entregado
+                value:
+                  proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                  profesorId: prof-01
+      responses:
+        '202':
+          description: Asignación creada en PENDIENTE; la saga está en marcha.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asignacion'
+              examples:
+                pendiente:
+                  $ref: '#/components/examples/AsignacionPendiente'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '409':
+          description: |
+            El proyecto ya tiene una asignación `PENDIENTE` o `CONFIRMADA`
+            (`PROYECTO_YA_ASIGNADO`), o la `Idempotency-Key` ya se usó con otro cuerpo
+            (`IDEMPOTENCY_KEY_REUSADA`).
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                proyectoYaAsignado:
+                  summary: El proyecto ya tiene profesor
+                  value:
+                    code: PROYECTO_YA_ASIGNADO
+                    message: El proyecto 7c9e6679-7425-40de-944b-e07fc1f90ae7 ya tiene una asignación vigente
+                    correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+        '422':
+          description: El `profesorId` no existe o no corresponde a un profesor.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                profesorInvalido:
+                  summary: Se intenta asignar a un alumno
+                  value:
+                    code: PROFESOR_INVALIDO
+                    message: El id alum-01 no corresponde a un profesor
+                    correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+        '503':
+          $ref: '#/components/responses/ProfesoradoNoDisponible'
+    get:
+      tags: [Asignaciones]
+      operationId: listarAsignaciones
+      summary: Lista las asignaciones visibles para el usuario
+      description: |
+        El alumno ve las de sus proyectos, el profesor las suyas y el administrador todas.
+        No devuelve nunca asignaciones ajenas: se filtran, no se responde 403.
+      security:
+        - bearerAuth: [asignaciones.read]
+      parameters:
+        - name: proyectoId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: estado
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/EstadoAsignacion'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Asignaciones visibles para el usuario (lista vacía si no hay ninguna).
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListaAsignaciones'
+              examples:
+                lista:
+                  summary: Una confirmada y una cancelada
+                  value:
+                    items:
+                      - id: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+                        proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                        profesorId: prof-01
+                        alumnoId: alum-03
+                        estado: CONFIRMADA
+                        motivoCancelacion: null
+                        secuencia: 1
+                        pasos:
+                        - {paso: 1, nombre: crear_asignacion, estado: HECHO}
+                        - {paso: 2, nombre: reservar_cupo, estado: HECHO}
+                        - {paso: 3, nombre: asignar_proyecto, estado: HECHO}
+                        - {paso: 4, nombre: abrir_plan_tareas, estado: HECHO}
+                        - {paso: 5, nombre: confirmar, estado: HECHO}
+                        creadaEn: '2026-12-10T10:15:00Z'
+                        actualizadaEn: '2026-12-10T10:15:02Z'
+                      - id: 9a4e1d70-2b8c-4f35-a7d6-5e0c3b19f822
+                        proyectoId: 1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96
+                        profesorId: prof-02
+                        alumnoId: null
+                        estado: CANCELADA
+                        motivoCancelacion: CUPO_AGOTADO
+                        secuencia: 1
+                        pasos:
+                        - {paso: 1, nombre: crear_asignacion, estado: COMPENSADO}
+                        - {paso: 2, nombre: reservar_cupo, estado: FALLIDO}
+                        - {paso: 3, nombre: asignar_proyecto, estado: PENDIENTE}
+                        - {paso: 4, nombre: abrir_plan_tareas, estado: PENDIENTE}
+                        - {paso: 5, nombre: confirmar, estado: PENDIENTE}
+                        creadaEn: '2026-12-10T10:20:00Z'
+                        actualizadaEn: '2026-12-10T10:20:01Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+  /asignaciones/{asignacionId}:
+    get:
+      tags: [Asignaciones]
+      operationId: obtenerAsignacion
+      summary: Consulta una asignación y el estado de su saga
+      security:
+        - bearerAuth: [asignaciones.read]
+      parameters:
+        - $ref: '#/components/parameters/AsignacionId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: La asignación.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asignacion'
+              examples:
+                confirmada:
+                  $ref: '#/components/examples/AsignacionConfirmada'
+                cancelada:
+                  $ref: '#/components/examples/AsignacionCancelada'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '404':
+          description: No existe la asignación.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                noExiste:
+                  value:
+                    code: ASIGNACION_NO_ENCONTRADA
+                    message: No existe la asignación 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+                    correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /interno/asignaciones:
+    get:
+      tags: [Interno]
+      operationId: listarAsignacionesInterno
+      summary: Listado completo para la carga inicial de la copia local
+      description: |
+        Lo usan Proyectos, Tareas y Revisiones al arrancar para cargar la relación
+        proyecto → profesor y después mantenerla con los eventos. Devuelve **todas** las
+        asignaciones, incluidas las canceladas, con la `secuencia` de cada una: el
+        consumidor se queda, por proyecto, con la de mayor `secuencia`.
+
+        Exige un token de servicio (`role: servicio`) con el scope `asignaciones.sync`.
+        Los tokens de usuario, de cualquier rol, reciben 403. El gateway no enruta esta ruta.
+      security:
+        - bearerAuth: [asignaciones.sync]
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Todas las asignaciones.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListaAsignaciones'
+              examples:
+                completa:
+                  summary: Una confirmada y una cancelada
+                  value:
+                    items:
+                      - id: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+                        proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                        profesorId: prof-01
+                        alumnoId: alum-03
+                        estado: CONFIRMADA
+                        motivoCancelacion: null
+                        secuencia: 1
+                        pasos:
+                        - {paso: 1, nombre: crear_asignacion, estado: HECHO}
+                        - {paso: 2, nombre: reservar_cupo, estado: HECHO}
+                        - {paso: 3, nombre: asignar_proyecto, estado: HECHO}
+                        - {paso: 4, nombre: abrir_plan_tareas, estado: HECHO}
+                        - {paso: 5, nombre: confirmar, estado: HECHO}
+                        creadaEn: '2026-12-10T10:15:00Z'
+                        actualizadaEn: '2026-12-10T10:15:02Z'
+                      - id: 9a4e1d70-2b8c-4f35-a7d6-5e0c3b19f822
+                        proyectoId: 1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96
+                        profesorId: prof-02
+                        alumnoId: null
+                        estado: CANCELADA
+                        motivoCancelacion: CUPO_AGOTADO
+                        secuencia: 1
+                        pasos:
+                        - {paso: 1, nombre: crear_asignacion, estado: COMPENSADO}
+                        - {paso: 2, nombre: reservar_cupo, estado: FALLIDO}
+                        - {paso: 3, nombre: asignar_proyecto, estado: PENDIENTE}
+                        - {paso: 4, nombre: abrir_plan_tareas, estado: PENDIENTE}
+                        - {paso: 5, nombre: confirmar, estado: PENDIENTE}
+                        creadaEn: '2026-12-10T10:20:00Z'
+                        actualizadaEn: '2026-12-10T10:20:01Z'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+  /health:
+    get:
+      tags: [Operación]
+      operationId: comprobarSalud
+      summary: Comprobación de salud
+      description: Sin autenticación. Lo usan los healthchecks de Docker Compose.
+      security: []
+      responses:
+        '200':
+          description: El servicio está sano.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              examples:
+                sano:
+                  value:
+                    status: ok
+                    servicio: asignaciones
+        '503':
+          description: El servicio no está listo (por ejemplo, no puede leer su fichero de datos).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              examples:
+                degradado:
+                  value:
+                    status: degradado
+                    servicio: asignaciones
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT RS256 emitido por el IdP. Claims esperados: `iss`, `aud`, `exp`, `sub`, `role`
+        (`alumno`, `profesor`, `admin` o `servicio`) y `scope`. Los scopes se indican en
+        cada operación.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Valor único por intención de crear. Reenviar la misma petición con la misma clave no crea otra asignación.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      example: 2f6d9a40-8a53-4c3e-b8f1-6f4d3a9c7e21
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Identificador de correlación. Si falta, se genera.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    AsignacionId:
+      name: asignacionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    XCorrelationId:
+      description: Identificador de correlación de la petición.
+      schema:
+        type: string
+    Location:
+      description: Ruta de la asignación creada.
+      schema:
+        type: string
+    RetryAfter:
+      description: Segundos que conviene esperar antes de reintentar.
+      schema:
+        type: integer
+        minimum: 1
+  schemas:
+    EstadoAsignacion:
+      type: string
+      enum: [PENDIENTE, CONFIRMADA, CANCELADA]
+    MotivoCancelacion:
+      type: string
+      description: |
+        Paso que falló. `CUPO_AGOTADO` y `PROFESORADO_NO_DISPONIBLE` (paso 2),
+        `PROYECTO_NO_ASIGNABLE` (paso 3: el proyecto no existe o no está ENTREGADO),
+        `TAREAS_NO_DISPONIBLES` (paso 4), `ERROR_INTERNO` (cualquier otro).
+      enum:
+        - CUPO_AGOTADO
+        - PROFESORADO_NO_DISPONIBLE
+        - PROYECTO_NO_ASIGNABLE
+        - TAREAS_NO_DISPONIBLES
+        - ERROR_INTERNO
+    NuevaAsignacion:
+      type: object
+      additionalProperties: false
+      required: [proyectoId, profesorId]
+      properties:
+        proyectoId:
+          type: string
+          format: uuid
+        profesorId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Id del profesor en el IdP, por ejemplo `prof-01`.
+    PasoSaga:
+      type: object
+      additionalProperties: false
+      required: [paso, nombre, estado]
+      properties:
+        paso:
+          type: integer
+          minimum: 1
+          maximum: 5
+        nombre:
+          type: string
+          enum: [crear_asignacion, reservar_cupo, asignar_proyecto, abrir_plan_tareas, confirmar]
+        estado:
+          type: string
+          description: HECHO es un paso completado; COMPENSADO, un paso deshecho; FALLIDO, el que falló.
+          enum: [PENDIENTE, HECHO, COMPENSADO, FALLIDO]
+    Asignacion:
+      type: object
+      additionalProperties: false
+      required: [id, proyectoId, profesorId, alumnoId, estado, motivoCancelacion, secuencia, pasos, creadaEn, actualizadaEn]
+      properties:
+        id:
+          type: string
+          format: uuid
+        proyectoId:
+          type: string
+          format: uuid
+        profesorId:
+          type: string
+        alumnoId:
+          type: [string, 'null']
+          description: Dueño del proyecto. Es null hasta que se completa el paso 3.
+        estado:
+          $ref: '#/components/schemas/EstadoAsignacion'
+        motivoCancelacion:
+          description: Solo tiene valor si el estado es CANCELADA.
+          oneOf:
+            - $ref: '#/components/schemas/MotivoCancelacion'
+            - type: 'null'
+        secuencia:
+          type: integer
+          minimum: 0
+          description: Secuencia del último evento publicado para el proyecto (0 si ninguno).
+        pasos:
+          type: array
+          minItems: 5
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/PasoSaga'
+        creadaEn:
+          type: string
+          format: date-time
+        actualizadaEn:
+          type: string
+          format: date-time
+    ListaAsignaciones:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Asignacion'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, correlationId]
+      properties:
+        code:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]+$'
+        message:
+          type: string
+        correlationId:
+          type: string
+    Salud:
+      type: object
+      required: [status, servicio]
+      properties:
+        status:
+          type: string
+          enum: [ok, degradado]
+        servicio:
+          type: string
+  responses:
+    DatosInvalidos:
+      description: Cuerpo, parámetros o cabeceras con formato incorrecto (falta `Idempotency-Key`, `proyectoId` que no es UUID, etc.).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            faltaProyecto:
+              value:
+                code: DATOS_INVALIDOS
+                message: 'proyectoId: campo obligatorio'
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    NoAutenticado:
+      description: Falta el token o no es válido (firma, algoritmo, caducidad, emisor o audiencia).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            tokenCaducado:
+              value:
+                code: NO_AUTENTICADO
+                message: Token caducado
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    PermisoDenegado:
+      description: El token es válido pero no tiene el rol o el scope necesarios, o el recurso es de otro usuario.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            soloAdmin:
+              value:
+                code: PERMISO_DENEGADO
+                message: Solo el administrador puede asignar profesores
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    ProfesoradoNoDisponible:
+      description: |
+        El sistema de profesorado no responde (timeout o cortocircuito abierto). No se ha
+        creado ninguna asignación. Es la respuesta degradada de esta dependencia.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            cortocircuitoAbierto:
+              value:
+                code: PROFESORADO_NO_DISPONIBLE
+                message: El sistema de profesorado no responde; inténtalo de nuevo en unos segundos
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  examples:
+    AsignacionPendiente:
+      summary: Recién creada; la saga acaba de empezar
+      value:
+        id: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+        proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        profesorId: prof-01
+        alumnoId: null
+        estado: PENDIENTE
+        motivoCancelacion: null
+        secuencia: 0
+        pasos:
+          - {paso: 1, nombre: crear_asignacion, estado: HECHO}
+          - {paso: 2, nombre: reservar_cupo, estado: PENDIENTE}
+          - {paso: 3, nombre: asignar_proyecto, estado: PENDIENTE}
+          - {paso: 4, nombre: abrir_plan_tareas, estado: PENDIENTE}
+          - {paso: 5, nombre: confirmar, estado: PENDIENTE}
+        creadaEn: '2026-12-10T10:15:00Z'
+        actualizadaEn: '2026-12-10T10:15:00Z'
+    AsignacionConfirmada:
+      summary: Saga completada
+      value:
+        id: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+        proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        profesorId: prof-01
+        alumnoId: alum-03
+        estado: CONFIRMADA
+        motivoCancelacion: null
+        secuencia: 1
+        pasos:
+          - {paso: 1, nombre: crear_asignacion, estado: HECHO}
+          - {paso: 2, nombre: reservar_cupo, estado: HECHO}
+          - {paso: 3, nombre: asignar_proyecto, estado: HECHO}
+          - {paso: 4, nombre: abrir_plan_tareas, estado: HECHO}
+          - {paso: 5, nombre: confirmar, estado: HECHO}
+        creadaEn: '2026-12-10T10:15:00Z'
+        actualizadaEn: '2026-12-10T10:15:02Z'
+    AsignacionCancelada:
+      summary: El profesor no tenía cupo; se compensó el paso 1
+      value:
+        id: 9a4e1d70-2b8c-4f35-a7d6-5e0c3b19f822
+        proyectoId: 1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96
+        profesorId: prof-02
+        alumnoId: null
+        estado: CANCELADA
+        motivoCancelacion: CUPO_AGOTADO
+        secuencia: 1
+        pasos:
+          - {paso: 1, nombre: crear_asignacion, estado: COMPENSADO}
+          - {paso: 2, nombre: reservar_cupo, estado: FALLIDO}
+          - {paso: 3, nombre: asignar_proyecto, estado: PENDIENTE}
+          - {paso: 4, nombre: abrir_plan_tareas, estado: PENDIENTE}
+          - {paso: 5, nombre: confirmar, estado: PENDIENTE}
+        creadaEn: '2026-12-10T10:20:00Z'
+        actualizadaEn: '2026-12-10T10:20:01Z'
