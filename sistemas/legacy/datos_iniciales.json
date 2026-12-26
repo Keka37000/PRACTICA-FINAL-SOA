@@ -1,0 +1,26 @@
+{
+  "ultima_reserva": 0,
+  "profesores": [
+    {
+        "id": 1, 
+        "nombre": "José Pérez Jiménez", 
+        "departamento": "Informática", 
+        "cupo_maximo": 5, 
+        "reservas": []
+    },
+    {
+        "id": 2, 
+        "nombre": "Ana Martín Sanz", 
+        "departamento": "Informática", 
+        "cupo_maximo": 3, 
+        "reservas": []
+    },
+    {
+        "id": 3, 
+        "nombre": "Luis Gómez Ruiz", 
+        "departamento": "Matemáticas", 
+        "cupo_maximo": 1, 
+        "reservas": []
+    }
+  ]
+}

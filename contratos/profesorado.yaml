@@ -1,0 +1,561 @@
+openapi: 3.0.3
+info:
+  title: Sistema de listado de profesores
+  description: Servicio que devuelve información de profesores a través de un adaptador para el sistema legado (v1) y el servicio de "Profesorado" (v2).
+  version: 2.0.0
+servers:
+  - url: http://fachada:<PUERTO>
+    description: Servidor local de desarrollo
+security:
+  - bearerAuth: []
+paths:
+  /v1/profesores/{id}:
+    get:
+      deprecated: true
+      summary: Datos de un profesor
+      description: Devuelve los datos de un profesor específico dado su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detalles del profesor solicitado
+          headers:
+            Deprecation:
+              description: Indica que la v1 está obsoleta
+              schema:
+                type: string
+            Sunset:
+              description: Fecha en la que se retirará la v1
+              schema:
+                type: string
+            Link:
+              description: Ruta equivalente en la v2
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfesorV1'
+        '404':
+          description: Profesor no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: El legado no responde
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  
+  /v2/profesores/{id}:
+    get:
+      summary: Datos de un profesor v2
+      description: Devuelve los datos de un profesor específico dado su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detalles del profesor solicitado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfesorV2'
+        '404':
+          description: Profesor no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  
+  /v1/profesores/{id}/carga:
+    get:
+      deprecated: true
+      summary: Carga docente y cupo de proyectos de un profesor.
+      description: Devuelve la carga y cupo de un profesor específico dado su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detalles de la carga y cupo de un profesor solicitado.
+          headers:
+            Deprecation:
+              description: Indica que la v1 está obsoleta
+              schema:
+                type: string
+            Sunset:
+              description: Fecha en la que se retirará la v1
+              schema:
+                type: string
+            Link:
+              description: Ruta equivalente en la v2
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CargaV1'
+        '404':
+          description: Profesor no encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: El legado no responde
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  
+  /v2/profesores/{id}/carga:
+    get:
+      summary: Carga docente y cupo de proyectos de un profesor v2.
+      description: Devuelve la carga y cupo de un profesor específico dado su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detalles de la carga y cupo de un profesor solicitado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CargaV2'
+        '404':
+          description: Profesor no encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v1/profesores/{id}/reservas:
+    post:
+      deprecated: true
+      summary: Crear una nueva reserva de cupo según el cupo del profesor.
+      description: Crea una reserva de cupo para el profesor seleccionado asegurándose que tiene hueco según su cupo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PeticionReserva'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '201':
+          description: Reserva de cupo creada con éxito.
+          headers:
+            Deprecation:
+              description: Indica que la v1 está obsoleta
+              schema:
+                type: string
+            Sunset:
+              description: Fecha en la que se retirará la v1
+              schema:
+                type: string
+            Link:
+              description: Ruta equivalente en la v2
+              schema:
+                type: string
+            Location:
+              description: URL con el ID de la nueva reserva de cupo.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservaV1'
+        '404':
+          description: El profesor seleccionado no se ha encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '400':
+          description: El cuerpo de la petición no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: El profesor no tiene huecos libres
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: El legado no responde
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v2/profesores/{id}/reservas:
+    post:
+      summary: Crear una nueva reserva de cupo según el cupo del profesor v2.
+      description: Crea una reserva de cupo para el profesor seleccionado asegurándose que tiene hueco según su cupo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PeticionReserva'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '201':
+          description: Reserva de cupo creada con éxito.
+          headers:
+            Location:
+              description: URL con el ID de la nueva reserva de cupo.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservaV2'
+        '404':
+          description: El profesor seleccionado no se ha encontrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '400':
+          description: El cuerpo de la petición no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: El profesor no tiene huecos libres
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v1/profesores/{id}/reservas/{reservaId}:                
+    delete:
+      deprecated: true
+      summary: Cancelar una reserva de cupo de un profesor.
+      description: Elimina una reserva de cupo de un profesor para un proyecto por su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: reservaId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Reserva de cupo cancelada correctamente (sin contenido en la respuesta)
+          headers:
+            Deprecation:
+              description: Indica que la v1 está obsoleta
+              schema:
+                type: string
+            Sunset:
+              description: Fecha en la que se retirará la v1
+              schema:
+                type: string
+            Link:
+              description: Ruta equivalente en la v2
+              schema:
+                type: string
+        '404':
+          description: Reserva de cupo no encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: El legado no responde
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v2/profesores/{id}/reservas/{reservaId}:                
+    delete:
+      summary: Cancelar una reserva de cupo de un profesor v2.
+      description: Elimina una reserva de cupo de un profesor para un proyecto por su ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: reservaId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Reserva de cupo cancelada correctamente (sin contenido en la respuesta)
+        '404':
+          description: Reserva de cupo no encontrada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Falta el token o no es válido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  
+  schemas:
+    ProfesorV1:
+      type: object
+      required:
+        - id
+        - nombre
+        - departamento
+      properties:
+        id: 
+          type: integer
+          example: 1
+        nombre:
+          type: string
+          example: "José Pérez Jiménez"
+        departamento:
+          type: string
+          example: "Matemáticas"
+    
+    ProfesorV2:
+      type: object
+      required:
+        - id
+        - nombre
+        - apellidos
+        - departamento
+      properties:
+        id: 
+          type: string
+          example: "prof-01"
+        nombre:
+          type: string
+          example: "José"
+        apellidos:
+          type: string
+          example: "Pérez Jiménez"
+        departamento:
+          type: string
+          example: "Matemáticas"
+
+    ReservaV1:
+      type: object
+      required:
+        - id
+        - profesorId
+        - proyectoId
+      properties:
+        id:
+          type: string
+          example: "res-0001"
+        profesorId:
+          type: integer
+          example: 1
+        proyectoId:
+          type: string
+          example: "pro-0001"
+
+    ReservaV2:
+      type: object
+      required:
+        - reservaId
+        - profesorId
+        - proyectoId
+        - creadaEn
+      properties:
+        reservaId:
+          type: string
+          example: "res-0001"
+        profesorId:
+          type: string
+          example: "prof-01"
+        proyectoId:
+          type: string
+          example: "pro-0001"
+        creadaEn:
+          type: string
+          example: "29-09-2026 09:00"
+    
+    PeticionReserva:
+      type: object
+      required:
+        - proyectoId
+      properties:
+        proyectoId:
+          type: string
+          example: "pro-0001"
+
+    CargaV1:
+      type: object
+      required:
+        - id
+        - proyectosAsignados
+        - cupoMaximo
+      properties:
+        id:
+          type: integer
+          example: 1
+        proyectosAsignados:
+          type: integer
+          example: 2
+        cupoMaximo:
+          type: integer
+          example: 5
+
+    CargaV2:
+      type: object
+      required:
+        - id
+        - cupo
+      properties:
+        id:
+          type: string
+          example: "prof-01"
+        cupo:
+          type: object
+          properties:
+            maximo:
+              type: integer
+              example: 5
+            asignado:
+              type: integer
+              example: 2
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "ProfesorNoEncontrado"
+        mensaje:
+          type: string
+          example: "No se ha encontrado el profesor 99"
