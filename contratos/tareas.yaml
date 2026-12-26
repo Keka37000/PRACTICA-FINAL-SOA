@@ -1,0 +1,643 @@
+openapi: 3.1.0
+info:
+  title: API de Tareas
+  version: 1.0.0
+  description: |
+    Tareas que el profesor plantea y el alumno completa.
+
+    La saga de asignación abre el plan en estado `PREPARACION`. El profesor asignado añade
+    una o más tareas en ese estado y después publica el plan. Solo entonces el alumno puede
+    consultar y completar sus tareas. Publicar congela la lista: ya no se admiten tareas
+    nuevas. No se puede publicar un plan vacío.
+
+    El estado pasa de `PREPARACION` a `PUBLICADO` al publicarse y a `TERMINADO` cuando el
+    alumno completa todas las tareas publicadas. Al completar la última, Tareas persiste la
+    notificación a `POST /interno/proyectos/{proyectoId}/terminar` en Proyectos (token de
+    servicio). Si Proyectos no responde, la notificación pendiente se reintenta; la
+    operación de Proyectos debe ser idempotente.
+
+    Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
+    Toda respuesta devuelve `X-Correlation-Id`. En `POST /tareas`, después de autenticar y
+    validar la petición, se comprueba la `Idempotency-Key` antes del estado actual del plan:
+    repetirla con el mismo cuerpo devuelve la respuesta original aunque el plan ya se haya
+    publicado o terminado; con otro cuerpo, responde 409. La copia local proyecto → profesor
+    y alumno se carga con `GET /interno/asignaciones` y se mantiene con los eventos.
+servers:
+- url: http://tareas:8003
+  description: Red interna de Docker. Puerto provisional.
+security:
+- bearerAuth: []
+paths:
+  /tareas:
+    get:
+      operationId: obtenerPlan
+      summary: Plan y tareas de un proyecto
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.read`. El profesor asignado puede
+        consultar el plan en cualquier estado. El alumno dueño solo puede consultarlo cuando
+        está `PUBLICADO` o `TERMINADO`; antes de la publicación recibe 404. El admin recibe
+        403.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proyectoId
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Plan del proyecto.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                estado: PUBLICADO
+                tareas:
+                - id: c1a7f3e2-4b90-4d6a-8f25-6e3d9b0a7c51
+                  proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                  titulo: Redactar la memoria
+                  descripcion: Primer borrador
+                  completada: false
+                  creadaEn: '2026-12-11T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '404':
+          description: El plan no existe o aún no se ha publicado para el alumno.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_NO_PUBLICADO
+                message: El plan todavía no está publicado
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    post:
+      operationId: crearTarea
+      summary: Crea una tarea
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el profesor asignado
+        puede crear tareas y únicamente mientras el plan está en `PREPARACION`. Después de
+        publicar, la lista de tareas queda congelada.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NuevaTarea'
+            example:
+              proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              titulo: Redactar la memoria
+              descripcion: Primer borrador
+      responses:
+        '201':
+          description: Tarea creada.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tarea'
+              example:
+                id: c1a7f3e2-4b90-4d6a-8f25-6e3d9b0a7c51
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                titulo: Redactar la memoria
+                descripcion: Primer borrador
+                completada: false
+                creadaEn: '2026-12-11T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '409':
+          description: '`PLAN_NO_ABIERTO`, `PLAN_PUBLICADO`, `PLAN_TERMINADO` o `IDEMPOTENCY_KEY_REUSADA`.'
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_PUBLICADO
+                message: El plan ya está publicado y no admite nuevas tareas
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /tareas/planes/{proyectoId}/publicar:
+    post:
+      operationId: publicarPlan
+      summary: Publica el plan de tareas para el alumno
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el profesor asignado.
+        El plan debe estar en `PREPARACION` y contener al menos una tarea. La publicación
+        cambia el estado a `PUBLICADO` y congela la lista de tareas de forma atómica:
+        cualquier creación concurrente queda incluida antes de publicar o se rechaza.
+        Repetir la operación si ya está `PUBLICADO` o `TERMINADO` devuelve el plan actual
+        sin cambiarlo.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proyectoId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Plan publicado, ya estaba publicado o ya había terminado.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                estado: PUBLICADO
+                tareas:
+                - id: c1a7f3e2-4b90-4d6a-8f25-6e3d9b0a7c51
+                  proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                  titulo: Redactar la memoria
+                  descripcion: Primer borrador
+                  completada: false
+                  creadaEn: '2026-12-11T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '404':
+          description: El plan no existe.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_NO_ABIERTO
+                message: El proyecto no tiene plan de tareas
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+        '409':
+          description: El plan no tiene tareas y no se puede publicar.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_SIN_TAREAS
+                message: Añade al menos una tarea antes de publicar el plan
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /tareas/{tareaId}/completar:
+    post:
+      operationId: completarTarea
+      summary: Marca una tarea como completada
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el alumno dueño del
+        proyecto. Solo puede completar tareas de un plan `PUBLICADO`. Si el plan sigue en
+        `PREPARACION`, responde 409. Al completar todas las tareas publicadas, el plan queda
+        `TERMINADO` y se notifica a Proyectos.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tareaId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: |
+            Completada. Repetirlo no cambia nada. Si era la última tarea, el plan queda
+            terminado y se registra la notificación pendiente a Proyectos antes de intentar
+            entregarla; un fallo de esa notificación no deshace la tarea completada.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tarea'
+              example:
+                id: c1a7f3e2-4b90-4d6a-8f25-6e3d9b0a7c51
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                titulo: Redactar la memoria
+                descripcion: Primer borrador
+                completada: true
+                creadaEn: '2026-12-11T09:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '404':
+          description: No existe.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: TAREA_NO_ENCONTRADA
+                message: No existe la tarea
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+        '409':
+          description: El plan todavía no se ha publicado.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_NO_PUBLICADO
+                message: El profesor todavía no ha publicado el plan
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /interno/planes:
+    post:
+      operationId: abrirPlan
+      summary: Abre el plan (paso 4 de la saga)
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
+        Crea el plan en estado `PREPARACION`; solo el profesor asignado puede añadir tareas.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NuevoPlan'
+            example:
+              proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              alumnoId: alum-03
+      responses:
+        '200':
+          description: Ya existía para ese alumno.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                estado: PREPARACION
+                tareas: []
+        '201':
+          description: Plan creado.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                estado: PREPARACION
+                tareas: []
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '409':
+          description: Existe para otro alumno.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PLAN_CONFLICTO
+                message: El plan pertenece a otro alumno
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /interno/planes/{proyectoId}:
+    delete:
+      operationId: eliminarPlan
+      summary: Elimina el plan (compensación)
+      description: |
+        Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proyectoId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '204':
+          description: Eliminado, o no existía.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+  /interno/eventos:
+    post:
+      operationId: recibirEvento
+      summary: Recibe un evento del bus
+      description: 'Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT: se verifica la
+        firma HMAC del sobre. Se aplican las reglas del consumidor de `eventos.yaml`.'
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: ./eventos.yaml#/components/schemas/EventoProyectoAsignado
+              - $ref: ./eventos.yaml#/components/schemas/EventoAsignacionCancelada
+            example:
+              id: 0b6c2f1e-7a3d-4c58-9e41-5d8a1f3b6c70
+              secuencia: 1
+              type: ProyectoAsignado
+              version: 1
+              occurredAt: '2026-12-10T10:15:02Z'
+              correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+              data:
+                asignacionId: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                profesorId: prof-01
+                alumnoId: alum-03
+              signature: sha256=fc2eba6899e1f188a6d374ebc189b497598620fd311daf3feed1eea6dcaa1de2
+      responses:
+        '204':
+          description: Evento aplicado, o descartado por duplicado o atrasado.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          description: Firma inválida.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: FIRMA_INVALIDA
+                message: La firma del evento no es válida
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /health:
+    get:
+      operationId: comprobarSalud
+      summary: Comprobación de salud
+      security: []
+      responses:
+        '200':
+          description: Sano.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              example:
+                status: ok
+                servicio: tareas
+        '503':
+          description: No está listo.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              example:
+                status: degradado
+                servicio: tareas
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Si falta o no es válido, se genera otro.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9._:-]{1,128}$
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  headers:
+    XCorrelationId:
+      schema:
+        type: string
+  schemas:
+    Tarea:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - proyectoId
+      - titulo
+      - descripcion
+      - completada
+      - creadaEn
+      properties:
+        id:
+          type: string
+          format: uuid
+        proyectoId:
+          type: string
+          format: uuid
+        titulo:
+          type: string
+          minLength: 1
+          maxLength: 120
+        descripcion:
+          type: string
+          maxLength: 2000
+        completada:
+          type: boolean
+        creadaEn:
+          type: string
+          format: date-time
+    NuevaTarea:
+      type: object
+      additionalProperties: false
+      required:
+      - proyectoId
+      - titulo
+      properties:
+        proyectoId:
+          type: string
+          format: uuid
+        titulo:
+          type: string
+          minLength: 1
+          maxLength: 120
+        descripcion:
+          type: string
+          maxLength: 2000
+    NuevoPlan:
+      type: object
+      additionalProperties: false
+      required:
+      - proyectoId
+      - alumnoId
+      properties:
+        proyectoId:
+          type: string
+          format: uuid
+        alumnoId:
+          type: string
+          minLength: 1
+          maxLength: 64
+    Plan:
+      type: object
+      additionalProperties: false
+      required:
+      - proyectoId
+      - estado
+      - tareas
+      properties:
+        proyectoId:
+          type: string
+          format: uuid
+        estado:
+          type: string
+          enum:
+          - PREPARACION
+          - PUBLICADO
+          - TERMINADO
+        tareas:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tarea'
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - correlationId
+      properties:
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        message:
+          type: string
+        correlationId:
+          type: string
+    Salud:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - servicio
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degradado
+        servicio:
+          type: string
+  responses:
+    DatosInvalidos:
+      description: Formato incorrecto (400, nunca 422).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: DATOS_INVALIDOS
+            message: Datos no válidos
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    NoAutenticado:
+      description: Token ausente o no válido.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: NO_AUTENTICADO
+            message: Token caducado
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    PermisoDenegado:
+      description: Sin rol o scope, o recurso ajeno.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PERMISO_DENEGADO
+            message: No tienes acceso a este recurso
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11

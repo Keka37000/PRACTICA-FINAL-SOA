@@ -1,0 +1,377 @@
+openapi: 3.1.0
+info:
+  title: API de Revisiones
+  version: 1.0.0
+  description: |
+    Calificación y comentario final del profesor. Una revisión por proyecto.
+
+    Antes de calificar consulta `GET /proyectos/{proyectoId}` en Proyectos, con el token del
+    profesor, y exige estado `TERMINADO`. Tras guardar, llama a
+    `POST /interno/proyectos/{proyectoId}/calificar` (token de servicio). Si Proyectos no
+    responde, Revisiones conserva y reintenta la notificación pendiente. Una vez persistida
+    la revisión, un fallo de esta notificación no deshace la revisión ni cambia la respuesta
+    `201`. La operación de Proyectos debe ser idempotente. El estado de esa notificación es
+    interno y no forma parte de la representación pública de la revisión.
+
+    Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
+    Toda respuesta devuelve `X-Correlation-Id`. En los POST de creación, repetir la
+    `Idempotency-Key` con el mismo cuerpo devuelve la respuesta original; con otro cuerpo, 409.
+    La copia local proyecto → profesor y alumno se carga con `GET /interno/asignaciones`
+    y se mantiene con los eventos.
+servers:
+- url: http://revisiones:8004
+  description: Red interna de Docker. Puerto provisional.
+security:
+- bearerAuth: []
+paths:
+  /revisiones:
+    get:
+      operationId: listarRevisiones
+      summary: Revisión de un proyecto
+      description: |
+        Requiere JWT Bearer válido con el scope `revisiones.read`. El alumno debe ser dueño
+        del proyecto o el usuario debe ser el profesor asignado. El admin recibe 403.
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: proyectoId
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Lista con cero o una revisión.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListaRevisiones'
+              example:
+                items:
+                - id: d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174
+                  proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                  profesorId: prof-01
+                  nota: 8.5
+                  comentario: Buen trabajo
+                  creadaEn: '2026-12-15T12:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+    post:
+      operationId: crearRevision
+      summary: Califica un proyecto terminado
+      description: |
+        Requiere JWT Bearer válido con el scope `revisiones.write`. Solo el profesor
+        asignado puede calificar el proyecto.
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NuevaRevision'
+            example:
+              proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+              nota: 8.5
+              comentario: Buen trabajo
+      responses:
+        '201':
+          description: Revisión creada.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Revision'
+              example:
+                id: d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                profesorId: prof-01
+                nota: 8.5
+                comentario: Buen trabajo
+                creadaEn: '2026-12-15T12:00:00Z'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          $ref: '#/components/responses/NoAutenticado'
+        '403':
+          $ref: '#/components/responses/PermisoDenegado'
+        '409':
+          description: '`PROYECTO_NO_TERMINADO`, `REVISION_YA_EXISTE` o `IDEMPOTENCY_KEY_REUSADA`.'
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PROYECTO_NO_TERMINADO
+                message: El proyecto aún no está terminado
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+        '503':
+          description: La consulta previa a Proyectos falla; no se crea la revisión.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: PROYECTOS_NO_DISPONIBLE
+                message: Inténtalo de nuevo en unos segundos
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /interno/eventos:
+    post:
+      operationId: recibirEvento
+      summary: Recibe un evento del bus
+      description: 'Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT: se verifica la
+        firma HMAC del sobre. Se aplican las reglas del consumidor de `eventos.yaml`.'
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - $ref: ./eventos.yaml#/components/schemas/EventoProyectoAsignado
+              - $ref: ./eventos.yaml#/components/schemas/EventoAsignacionCancelada
+            example:
+              id: 0b6c2f1e-7a3d-4c58-9e41-5d8a1f3b6c70
+              secuencia: 1
+              type: ProyectoAsignado
+              version: 1
+              occurredAt: '2026-12-10T10:15:02Z'
+              correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+              data:
+                asignacionId: 3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44
+                proyectoId: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                profesorId: prof-01
+                alumnoId: alum-03
+              signature: sha256=fc2eba6899e1f188a6d374ebc189b497598620fd311daf3feed1eea6dcaa1de2
+      responses:
+        '204':
+          description: Evento aplicado, o descartado por duplicado o atrasado.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+        '400':
+          $ref: '#/components/responses/DatosInvalidos'
+        '401':
+          description: Firma inválida.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: FIRMA_INVALIDA
+                message: La firma del evento no es válida
+                correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+  /health:
+    get:
+      operationId: comprobarSalud
+      summary: Comprobación de salud
+      security: []
+      responses:
+        '200':
+          description: Sano.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              example:
+                status: ok
+                servicio: revisiones
+        '503':
+          description: No está listo.
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Salud'
+              example:
+                status: degradado
+                servicio: revisiones
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Si falta o no es válido, se genera otro.
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9._:-]{1,128}$
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  headers:
+    XCorrelationId:
+      schema:
+        type: string
+  schemas:
+    NuevaRevision:
+      type: object
+      additionalProperties: false
+      required:
+      - proyectoId
+      - nota
+      - comentario
+      properties:
+        proyectoId:
+          type: string
+          format: uuid
+        nota:
+          type: number
+          minimum: 0
+          maximum: 10
+          multipleOf: 0.01
+        comentario:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    Revision:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - proyectoId
+      - profesorId
+      - nota
+      - comentario
+      - creadaEn
+      properties:
+        id:
+          type: string
+          format: uuid
+        proyectoId:
+          type: string
+          format: uuid
+        profesorId:
+          type: string
+        nota:
+          type: number
+          minimum: 0
+          maximum: 10
+          multipleOf: 0.01
+        comentario:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        creadaEn:
+          type: string
+          format: date-time
+    ListaRevisiones:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          maxItems: 1
+          items:
+            $ref: '#/components/schemas/Revision'
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - correlationId
+      properties:
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        message:
+          type: string
+        correlationId:
+          type: string
+    Salud:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - servicio
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degradado
+        servicio:
+          type: string
+  responses:
+    DatosInvalidos:
+      description: Formato incorrecto (400, nunca 422).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: DATOS_INVALIDOS
+            message: Datos no válidos
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    NoAutenticado:
+      description: Token ausente o no válido.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: NO_AUTENTICADO
+            message: Token caducado
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+    PermisoDenegado:
+      description: Sin rol o scope, o recurso ajeno.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/XCorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PERMISO_DENEGADO
+            message: No tienes acceso a este recurso
+            correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
