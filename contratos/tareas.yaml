@@ -17,16 +17,18 @@ info:
     operación de Proyectos debe ser idempotente.
 
     Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
-    Toda respuesta devuelve `X-Correlation-Id`. En `POST /tareas`, después de autenticar y
-    validar la petición, se comprueba la `Idempotency-Key` antes del estado actual del plan:
-    repetirla con el mismo cuerpo devuelve la respuesta original aunque el plan ya se haya
-    publicado o terminado; con otro cuerpo, responde 409. La copia local proyecto → profesor
-    y alumno se carga con `GET /interno/asignaciones` y se mantiene con los eventos.
+    Toda respuesta devuelve `X-Correlation-Id`. En `POST /tareas`, primero se autentica y
+    autoriza al profesor y se valida la petición; después se comprueba la
+    `Idempotency-Key`, que se guarda por usuario, antes del estado del plan. Con el mismo
+    cuerpo devuelve la respuesta original, aunque el plan ya esté publicado o terminado;
+    con otro cuerpo, 409 `IDEMPOTENCY_KEY_REUSADA`. La clave solo se guarda si la tarea
+    se crea, en la misma escritura.
+
+    La copia local proyecto → profesor y alumno se carga con `GET /interno/asignaciones`
+    y se mantiene con los eventos.
 servers:
 - url: http://tareas:8003
   description: Red interna de Docker. Puerto provisional.
-security:
-- bearerAuth: []
 paths:
   /tareas:
     get:
@@ -38,7 +40,8 @@ paths:
         está `PUBLICADO` o `TERMINADO`; antes de la publicación recibe 404. El admin recibe
         403.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.read
       parameters:
       - name: proyectoId
         in: query
@@ -94,7 +97,8 @@ paths:
         puede crear tareas y únicamente mientras el plan está en `PREPARACION`. Después de
         publicar, la lista de tareas queda congelada.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.write
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/CorrelationId'
@@ -156,7 +160,8 @@ paths:
         Repetir la operación si ya está `PUBLICADO` o `TERMINADO` devuelve el plan actual
         sin cambiarlo.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.write
       parameters:
       - name: proyectoId
         in: path
@@ -223,11 +228,14 @@ paths:
       summary: Marca una tarea como completada
       description: |
         Requiere JWT Bearer válido con el scope `tareas.write`. Solo el alumno dueño del
-        proyecto. Solo puede completar tareas de un plan `PUBLICADO`. Si el plan sigue en
-        `PREPARACION`, responde 409. Al completar todas las tareas publicadas, el plan queda
-        `TERMINADO` y se notifica a Proyectos.
+        proyecto. Después de autorizarlo, si la tarea ya está completada se responde 200,
+        aunque el plan esté `TERMINADO`, sin crear otra notificación a Proyectos (una
+        pendiente se sigue reintentando). Si no está completada, el plan debe estar
+        `PUBLICADO`; en `PREPARACION` responde 409. Al completar todas las tareas
+        publicadas, el plan queda `TERMINADO` y se notifica a Proyectos.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.write
       parameters:
       - name: tareaId
         in: path
@@ -296,7 +304,8 @@ paths:
         Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
         Crea el plan en estado `PREPARACION`; solo el profesor asignado puede añadir tareas.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.planes
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       requestBody:
@@ -361,7 +370,8 @@ paths:
       description: |
         Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - tareas.planes
       parameters:
       - name: proyectoId
         in: path

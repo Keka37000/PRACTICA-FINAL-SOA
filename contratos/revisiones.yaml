@@ -14,15 +14,25 @@ info:
     interno y no forma parte de la representación pública de la revisión.
 
     Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
-    Toda respuesta devuelve `X-Correlation-Id`. En los POST de creación, repetir la
-    `Idempotency-Key` con el mismo cuerpo devuelve la respuesta original; con otro cuerpo, 409.
+    Toda respuesta devuelve `X-Correlation-Id`. En `POST /revisiones`, primero se autentica y
+    autoriza al profesor para ese proyecto y se valida la petición; después se comprueba la
+    `Idempotency-Key`, que se guarda por usuario:
+
+    - Misma clave y mismo cuerpo: respuesta original, sin volver a consultar Proyectos.
+    - Misma clave y otro cuerpo: 409 `IDEMPOTENCY_KEY_REUSADA`.
+    - Clave nueva: se consulta Proyectos y se aplican las reglas normales (estado `TERMINADO`).
+
+    La clave solo se guarda cuando la revisión queda persistida, en la misma escritura que
+    ella. Los errores previos que no crean la revisión (por ejemplo, `PROYECTO_NO_TERMINADO`
+    o `PROYECTOS_NO_DISPONIBLE`) no se guardan: al reintentar se vuelve a consultar
+    Proyectos. Una clave ya guardada con otro cuerpo sigue respondiendo 409
+    `IDEMPOTENCY_KEY_REUSADA`, sin consultar Proyectos.
+
     La copia local proyecto → profesor y alumno se carga con `GET /interno/asignaciones`
     y se mantiene con los eventos.
 servers:
 - url: http://revisiones:8004
   description: Red interna de Docker. Puerto provisional.
-security:
-- bearerAuth: []
 paths:
   /revisiones:
     get:
@@ -32,7 +42,8 @@ paths:
         Requiere JWT Bearer válido con el scope `revisiones.read`. El alumno debe ser dueño
         del proyecto o el usuario debe ser el profesor asignado. El admin recibe 403.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - revisiones.read
       parameters:
       - name: proyectoId
         in: query
@@ -72,7 +83,8 @@ paths:
         Requiere JWT Bearer válido con el scope `revisiones.write`. Solo el profesor
         asignado puede calificar el proyecto.
       security:
-      - bearerAuth: []
+      - bearerAuth:
+        - revisiones.write
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       - $ref: '#/components/parameters/CorrelationId'
