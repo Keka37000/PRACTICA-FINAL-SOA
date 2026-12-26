@@ -52,10 +52,27 @@ info:
     `secuencia` es el número del último evento publicado para el proyecto de la
     asignación (0 mientras no se ha publicado ninguno).
 
+    ## Integración con profesorado
+
+    Asignaciones consume la **v1** del contrato `profesorado.yaml` a través de la fachada
+    (mTLS). La v1 identifica al profesor con un entero (`1`) y el resto del sistema con el
+    id del IdP (`prof-01`), así que Asignaciones convierte `prof-NN` en el entero `NN`
+    antes de llamar. Un `profesorId` que no tenga la forma `prof-<dígitos>` se rechaza con
+    **422** sin llamar a profesorado. Los eventos y esta API usan siempre el id del IdP.
+
+    | Respuesta de profesorado | Consecuencia |
+    |---|---|
+    | 404 al validar (`obtenerProfesor`) | 422 `PROFESOR_INVALIDO` |
+    | 503, timeout o cortocircuito abierto al validar | 503 `PROFESORADO_NO_DISPONIBLE`; no se crea nada |
+    | 409 al reservar (cupo completo) | Asignación `CANCELADA` con `CUPO_AGOTADO` |
+    | 503, timeout o cortocircuito abierto al reservar | `CANCELADA` con `PROFESORADO_NO_DISPONIBLE` |
+    | 404 al liberar (compensación) | Se da por liberado: la compensación es idempotente |
+    | Cualquier otro error | `CANCELADA` con `ERROR_INTERNO` |
+
     ## Convenciones comunes
 
-    - **Correlación:** el cliente puede enviar `X-Correlation-Id`; si no lo envía, se genera
-      uno. Toda respuesta (también los errores) lo devuelve en la cabecera
+    - **Correlación:** el cliente puede enviar `X-Correlation-Id` (letras, números y
+      `. _ : -`, hasta 128 caracteres); si no lo envía o no es válido, se genera uno. Toda respuesta (también los errores) lo devuelve en la cabecera
       `X-Correlation-Id`, y en el cuerpo de los errores.
     - **Errores:** formato común `{code, message, correlationId}`. `code` es una constante
       estable en MAYÚSCULAS_CON_GUIONES_BAJOS; `message` es legible.
@@ -89,7 +106,8 @@ paths:
       summary: Asigna un profesor a un proyecto entregado
       description: |
         Solo el administrador. Antes de crear nada comprueba, consultando el sistema de
-        profesorado a través de la fachada, que `profesorId` es un profesor. Si es así crea
+        profesorado a través de la fachada, que `profesorId` (con la forma `prof-<dígitos>`)
+        es un profesor. Si es así crea
         la asignación en `PENDIENTE` y lanza la saga.
 
         Si el sistema de profesorado no responde en esa comprobación (timeout o
@@ -154,7 +172,7 @@ paths:
                     message: El proyecto 7c9e6679-7425-40de-944b-e07fc1f90ae7 ya tiene una asignación vigente
                     correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
         '422':
-          description: El `profesorId` no existe o no corresponde a un profesor.
+          description: El `profesorId` no tiene la forma `prof-<dígitos>`, no existe o no corresponde a un profesor.
           headers:
             X-Correlation-Id:
               $ref: '#/components/headers/XCorrelationId'
@@ -168,6 +186,12 @@ paths:
                   value:
                     code: PROFESOR_INVALIDO
                     message: El id alum-01 no corresponde a un profesor
+                    correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
+                profesorInexistente:
+                  summary: Tiene forma de profesor pero profesorado no lo conoce
+                  value:
+                    code: PROFESOR_INVALIDO
+                    message: No existe el profesor prof-99
                     correlationId: 5d1f0c52-6b6e-4a8e-9a43-2d7a1c0e9b11
         '503':
           $ref: '#/components/responses/ProfesoradoNoDisponible'
@@ -411,11 +435,10 @@ components:
       name: X-Correlation-Id
       in: header
       required: false
-      description: Identificador de correlación. Si falta, se genera.
+      description: Identificador de correlación. Si falta o no es válido, se genera.
       schema:
         type: string
-        minLength: 1
-        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]{1,128}$'
     AsignacionId:
       name: asignacionId
       in: path
@@ -465,7 +488,7 @@ components:
           type: string
           minLength: 1
           maxLength: 64
-          description: Id del profesor en el IdP, por ejemplo `prof-01`.
+          description: Id del profesor en el IdP, por ejemplo `prof-01`. Si no tiene la forma `prof-<dígitos>` la respuesta es 422.
     PasoSaga:
       type: object
       additionalProperties: false

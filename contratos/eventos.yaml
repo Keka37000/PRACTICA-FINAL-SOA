@@ -183,9 +183,11 @@ components:
       format: date-time
     CorrelacionId:
       type: string
-      minLength: 1
-      maxLength: 128
-      description: Identificador de correlación de la petición que originó el evento.
+      pattern: '^[A-Za-z0-9._:-]{1,128}$'
+      description: |
+        Identificador de correlación de la petición que originó el evento. Solo letras,
+        números y `. _ : -` (1 a 128 caracteres), para que viaje seguro en cabeceras HTTP
+        y en logs.
     Firma:
       type: string
       pattern: '^sha256=[0-9a-f]{64}$'
