@@ -1,0 +1,37 @@
+# Fragmento listo para incluir en el docker-compose.yml raíz
+services:
+  proyectos:
+    build: ./sistemas/proyectos
+    container_name: soa-proyectos
+    environment:
+      - SERVICE_NAME=proyectos
+      - PROYECTOS_PORT=${PROYECTOS_PORT:-8001}
+      - DATA_FILE=/app/data/proyectos.json
+      - ANTIPLAGIO_URL=${ANTIPLAGIO_URL:-http://simulador:8006}
+      - ASIGNACIONES_URL=${ASIGNACIONES_URL:-http://asignaciones:8002}
+      - ESB_URL=${ESB_URL:-http://esb:8090}
+      - IDP_URL=${IDP_URL:-http://idp:8000}
+      - JWT_PUBLIC_KEY_PATH=/app/certs/idp_public.pem
+      - JWT_ISSUER=${JWT_ISSUER:-idp-plataforma-proyectos}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-plataforma-proyectos}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-lab-webhook-secret-change-me}
+      - HMAC_SECRET=${HMAC_SECRET:-lab-esb-hmac-secret-change-me}
+      - INTERNAL_HMAC_SECRET=${INTERNAL_HMAC_SECRET:-lab-internal-secret-change-me}
+      - DEMO_MODE=${DEMO_MODE:-false}
+    volumes:
+      - proyectos_data:/app/data
+      - ./certs:/app/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    networks:
+      - soa_net
+
+volumes:
+  proyectos_data:
+
+networks:
+  soa_net:
+    driver: bridge
