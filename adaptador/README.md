@@ -9,7 +9,7 @@ Capa que se sitúa delante del legado de profesorado y lo hace accesible al rest
 - **Traducción de errores:** transforma los fallos del legado (profesor inexistente, cupo lleno) en errores HTTP claros con el formato común del sistema.
 - **Timeouts:** si el legado tarda más de lo permitido, corta la espera y responde con un error, en lugar de dejar bloqueada la saga.
 - **Cortocircuito:** si el legado falla varias veces seguidas, deja de llamarlo durante un tiempo y responde con un error inmediato. Pasado ese tiempo, vuelve a probar.
-- **Sin reintentos a ciegas:** las operaciones de reserva no se repiten automáticamente, porque el legado no es idempotente. Si quien llama necesita repetir una reserva, primero debe comprobar si ya existe, con el listado de profesores y sus reservas.
+- **Sin reintentos a ciegas:** las operaciones de reserva no se repiten automáticamente, porque el legado no es idempotente. Si quien llama necesita repetir una reserva, primero debe comprobar si ya existe, con `GET /profesores/{id}/reservas`. Lo mismo ocurre tras un timeout: el legado puede haber guardado la reserva aunque el adaptador haya respondido con un error, y en ese caso hay que buscarla en el listado y liberarla.
 
 ## Endpoints
 
@@ -17,6 +17,7 @@ Capa que se sitúa delante del legado de profesorado y lo hace accesible al rest
 |---|---|
 | `GET /profesores/{id}` | `obtenerProfesor` |
 | `GET /profesores/{id}/carga` | `cargaDocente` |
+| `GET /profesores/{id}/reservas` | `listarProfesores`, filtrado por profesor |
 | `POST /profesores/{id}/reservas` | `reservarCupo` |
 | `DELETE /profesores/{id}/reservas/{reserva}` | `liberarCupo` |
 | `GET /profesores` | `listarProfesores` |

@@ -3,6 +3,7 @@
 import os
 import time
 import xmlrpc.client
+import uuid
 
 from fastapi import FastAPI, Response
 from fastapi.exceptions import RequestValidationError
@@ -21,20 +22,44 @@ app = FastAPI()
 class PeticionReserva(BaseModel):
     proyectoId: str
 
-# Error con formato {error, mensaje}
+# Códigos del contrato para los errores que devuelve el legado
+CODIGOS_LEGADO = {
+    "ProfesorNoEncontrado": "PROFESOR_NO_ENCONTRADO",
+    "ReservaNoEncontrada": "RESERVA_NO_ENCONTRADA",
+    "CupoCompleto": "CUPO_COMPLETO"
+}
+
+# Guarda el correlationId de la petición (o crea uno) y lo devuelve en la respuesta
+@app.middleware("http")
+async def correlacion(request, call_next):
+    request.state.correlation_id = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
+
+    respuesta = await call_next(request)
+    respuesta.headers["X-Correlation-Id"] = request.state.correlation_id
+
+    return respuesta
+
+# Error con formato {code, message, correlationId}
 class ErrorAdaptador(Exception):
-    def __init__(self, status, error, mensaje):
+    def __init__(self, status, code, message):
         self.status = status
-        self.error = error
-        self.mensaje = mensaje
+        self.code = code
+        self.message = message
+
+def respuesta_error(request, status, code, message):
+    return JSONResponse(status_code=status, content={
+        "code": code,
+        "message": message,
+        "correlationId": request.state.correlation_id
+    })
 
 @app.exception_handler(ErrorAdaptador)
 def manejar_error(request, e):
-    return JSONResponse(status_code=e.status, content={"error": e.error, "mensaje": e.mensaje})
-        
+    return respuesta_error(request, e.status, e.code, e.message)
+
 @app.exception_handler(RequestValidationError)
 def manejar_peticion_invalida(request, e):
-    return JSONResponse(status_code=400, content={"error": "PeticionInvalida", "mensaje": "La petición no tiene el formato esperado"})
+    return respuesta_error(request, 400, "DATOS_INVALIDOS", "La petición no tiene el formato esperado")
 
 # Cliente XML-RPC con timeout
 class TransporteConTimeout(xmlrpc.client.Transport):
@@ -55,7 +80,7 @@ cortocircuito = {
 
 def llamar(operacion, *args):
     if time.monotonic() < cortocircuito["abierto_hasta"]:
-        raise ErrorAdaptador(503, "LegadoNoDisponible", "El sistema legado ha fallado varias veces seguidas. Se volverá a probar en unos segundos")
+        raise ErrorAdaptador(503, "LEGADO_NO_DISPONIBLE", "El sistema legado ha fallado varias veces seguidas. Se volverá a probar en unos segundos")
 
     try:
         resultado = getattr(legado(), operacion)(*args)
@@ -65,9 +90,9 @@ def llamar(operacion, *args):
         error, _, mensaje = f.faultString.partition(": ")
 
         if f.faultCode in (404, 409):
-            raise ErrorAdaptador(f.faultCode, error, mensaje)
+            raise ErrorAdaptador(f.faultCode, CODIGOS_LEGADO.get(error, "ERROR_LEGADO"), mensaje)
 
-        raise ErrorAdaptador(502, "ErrorLegado", "El legado ha devuelto un error inesperado")
+        raise ErrorAdaptador(503, "ERROR_LEGADO", "El legado ha devuelto un error inesperado")
     except (OSError, xmlrpc.client.ProtocolError):
         # Timeout, conexión rechazada o respuesta incorrecta
         cortocircuito["fallos"] += 1
@@ -78,7 +103,7 @@ def llamar(operacion, *args):
             # Tras el tiempo de espera, solo hará falta otro fallo más para volver a dar cortocircuito
             cortocircuito["fallos"] = CIRCUIT_FAILURES - 1
 
-        raise ErrorAdaptador(503, "LegadoNoDisponible", "El sistema de profesorado no responde")
+        raise ErrorAdaptador(503, "LEGADO_NO_DISPONIBLE", "El sistema de profesorado no responde")
 
     cortocircuito["fallos"] = 0
 
@@ -123,6 +148,25 @@ def carga_docente(profesor_id: int):
         "id": c["id"],
         "proyectosAsignados": c["proyectos_asignados"],
         "cupoMaximo": c["cupo_maximo"]
+    }
+
+@app.get("/profesores/{profesor_id}/reservas")
+def listar_reservas(profesor_id: int):
+    profesores = llamar("listarProfesores")
+
+    profesor = next((p for p in profesores if p["id"] == profesor_id), None)
+
+    if profesor is None:
+        raise ErrorAdaptador(404, "PROFESOR_NO_ENCONTRADO", f"no existe el profesor {profesor_id}")
+
+    return {
+        "items": [
+            {
+                "id": r["id"],
+                "profesorId": profesor_id,
+                "proyectoId": r["proyecto_id"]
+            } for r in profesor["reservas"]
+        ]
     }
 
 @app.post("/profesores/{profesor_id}/reservas", status_code=201)

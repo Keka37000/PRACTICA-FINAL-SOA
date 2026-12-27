@@ -18,4 +18,5 @@ Fachada que permite sustituir el legado de profesorado (v1) por el nuevo servici
 | `FACHADA_PORT` | Puerto en el que escucha (`<PUERTO>`) |
 | `ADAPTADOR_URL` | Dirección del adaptador del legado (v1) |
 | `PROFESORADO_URL` | Dirección de "Profesorado" (v2) |
+| `TIMEOUT_MS` | Tiempo máximo de espera de cada llamada al adaptador o a "Profesorado". Debe ser mayor que el del adaptador |
 | `MIGRADO_PROFESORADO` | Interruptor de la migración, compartido con "Profesorado": con `0`, todo el tráfico vuelve al legado |

@@ -8,5 +8,5 @@ Código Python compartido por los servicios de dominio ("Proyectos", "Asignacion
 - **Cliente HTTP:** cliente común para las llamadas entre servicios. Toda llamada lleva un timeout explícito, propaga el `X-Correlation-Id` y aplica reintentos con espera creciente y cortocircuito ante un servicio que no responde.
 - **Idempotencia:** guarda la respuesta de cada petición con `Idempotency-Key`; si la misma petición llega otra vez, devuelve la respuesta guardada en lugar de repetir la operación.
 - **Consumo de eventos:** recibe los eventos del bus y descarta los duplicados (por su `id`) y los atrasados (por su `secuencia`), además de confirmar su recepción.
-- **Errores:** formato común para todas las respuestas de error: `{error, mensaje}`.
+- **Errores:** formato común para todas las respuestas de error: `{code, message, correlationId}`.
 - **Logs:** registro con el `X-Correlation-Id` de cada petición, para seguir una operación a través de todos los servicios.
