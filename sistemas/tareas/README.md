@@ -1,6 +1,15 @@
 # Servicio "Tareas"
 
-Gestiona las tareas que el profesor plantea en cada proyecto y que el alumno va completando. Implementado en Python con FastAPI; sus datos se guardan en un fichero JSON propio.
+Gestiona las tareas que el profesor plantea en cada proyecto y que el alumno va completando.
+
+## Tecnologías
+
+- Python
+- FastAPI para la API HTTP
+- Uvicorn como servidor ASGI
+- Fichero JSON para el almacenamiento local
+
+Las dependencias están declaradas en [requirements.txt](./requirements.txt).
 
 ## Funciones
 
