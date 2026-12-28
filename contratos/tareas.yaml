@@ -13,8 +13,9 @@ info:
     El estado pasa de `PREPARACION` a `PUBLICADO` al publicarse y a `TERMINADO` cuando el
     alumno completa todas las tareas publicadas. Al completar la última, Tareas persiste la
     notificación a `POST /interno/proyectos/{proyectoId}/terminar` en Proyectos (token de
-    servicio). Si Proyectos no responde, la notificación pendiente se reintenta; la
-    operación de Proyectos debe ser idempotente.
+    servicio con `role: servicio` y scope `proyectos.estado`). El cuerpo sigue el esquema
+    `NotificacionTerminarProyecto`. Si Proyectos no responde, la notificación pendiente se
+    reintenta; la operación de Proyectos debe ser idempotente.
 
     Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
     Toda respuesta devuelve `X-Correlation-Id`. En `POST /tareas`, primero se autentica y
@@ -582,6 +583,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Tarea'
+    NotificacionTerminarProyecto:
+      type: object
+      additionalProperties: false
+      properties:
+        motivo:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          default: Todas las tareas del plan han sido completadas
+          example: Todas las tareas del plan han sido completadas
     Error:
       type: object
       additionalProperties: false

@@ -7,7 +7,7 @@ Gestiona las tareas que el profesor plantea en cada proyecto y que el alumno va 
 - **Plan de tareas:** cada proyecto tiene un plan, abierto en estado `PREPARACION` como paso de la saga de asignación. Si la saga falla después, se elimina el plan.
 - **Creación y publicación:** el profesor asignado crea una o más tareas mientras el plan está en `PREPARACION`. Cuando termina de definirlas, publica el plan; un plan vacío no se puede publicar. La publicación congela la lista de tareas.
 - **Acceso del alumno:** el alumno dueño del proyecto solo puede consultar y completar las tareas después de que el plan esté `PUBLICADO`. Durante la preparación, solo el profesor asignado puede consultar el plan.
-- **Fin del plan:** al completar todas las tareas publicadas, el plan pasa a `TERMINADO` y avisa a "Proyectos" para que marque el proyecto como TERMINADO. Desde la publicación ya no se pueden crear más tareas.
+- **Fin del plan:** al completar todas las tareas publicadas, el plan pasa a `TERMINADO` y avisa a "Proyectos" con un token de servicio y scope `proyectos.estado` para que marque el proyecto como TERMINADO. Desde la publicación ya no se pueden crear más tareas.
 - **Reintentos:** si "Proyectos" no responde, Tareas conserva la notificación pendiente y la reintenta. La operación de "Proyectos" es idempotente para admitir reintentos seguros.
 - **Consulta:** el alumno ve las tareas de sus proyectos y el profesor las de los proyectos que tiene asignados. El administrador no tiene acceso a las tareas. Cualquier otro acceso se responde con 403.
 - **Paso de la saga:** cuando "Asignaciones" asigna un profesor, este servicio abre el plan en `PREPARACION`. Si la saga falla en un paso posterior, elimina el plan.

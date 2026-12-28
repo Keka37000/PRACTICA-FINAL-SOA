@@ -7,11 +7,24 @@ info:
 
     Antes de calificar consulta `GET /proyectos/{proyectoId}` en Proyectos, con el token del
     profesor, y exige estado `TERMINADO`. Tras guardar, llama a
-    `POST /interno/proyectos/{proyectoId}/calificar` (token de servicio). Si Proyectos no
-    responde, Revisiones conserva y reintenta la notificación pendiente. Una vez persistida
-    la revisión, un fallo de esta notificación no deshace la revisión ni cambia la respuesta
-    `201`. La operación de Proyectos debe ser idempotente. El estado de esa notificación es
-    interno y no forma parte de la representación pública de la revisión.
+    `POST /interno/proyectos/{proyectoId}/calificar` con un token JWT de `role: servicio`
+    y scope `proyectos.estado`. El cuerpo contiene obligatoriamente `calificacion_final`
+    con la nota guardada y `revision_id` con el UUID de la revisión creada. `motivo` puede
+    incluirse con un texto descriptivo. El esquema exacto es
+    `NotificacionCalificacionProyecto`:
+
+    ```json
+    {
+      "calificacion_final": 8.5,
+      "revision_id": "d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174",
+      "motivo": "Proyecto calificado por el profesor supervisor"
+    }
+    ```
+
+    Si Proyectos no responde, Revisiones conserva y reintenta la notificación pendiente.
+    Una vez persistida la revisión, un fallo de esta notificación no deshace la revisión ni
+    cambia la respuesta `201`. La operación de Proyectos debe ser idempotente. El estado de
+    esa notificación es interno y no forma parte de la representación pública de la revisión.
 
     Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
     Toda respuesta devuelve `X-Correlation-Id`. En `POST /revisiones`, primero se autentica y
@@ -307,6 +320,28 @@ components:
         creadaEn:
           type: string
           format: date-time
+    NotificacionCalificacionProyecto:
+      type: object
+      additionalProperties: false
+      required:
+      - calificacion_final
+      - revision_id
+      properties:
+        calificacion_final:
+          type: number
+          minimum: 0
+          maximum: 10
+          multipleOf: 0.01
+          example: 8.5
+        revision_id:
+          type: string
+          format: uuid
+          example: d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174
+        motivo:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          default: Proyecto calificado por el profesor supervisor
     ListaRevisiones:
       type: object
       additionalProperties: false
