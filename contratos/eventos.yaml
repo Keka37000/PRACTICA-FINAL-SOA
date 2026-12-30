@@ -24,6 +24,17 @@ info:
       y `400` si el sobre no cumple el esquema.
     - La entrega es **al menos una vez**: pueden llegar duplicados y desordenados.
 
+    ## Suscriptores
+
+    Cada servicio se suscribe al arrancar con `POST /suscripciones` del bus (es idempotente)
+    y reintenta hasta lograrlo, porque el bus puede arrancar después.
+
+    | Servicio | Topics | Ruta que recibe los eventos |
+    |---|---|---|
+    | Tareas | `ProyectoAsignado`, `AsignacionCancelada` | `POST /interno/eventos` |
+    | Revisiones | `ProyectoAsignado`, `AsignacionCancelada` | `POST /interno/eventos` |
+    | Proyectos | `ProyectoAsignado`, `AsignacionCancelada` | `POST /v1/eventos` |
+
     ## Reglas del consumidor
 
     1. **Idempotencia:** descartar (y confirmar con `2xx`) todo evento cuyo `id` ya procesó.
@@ -32,6 +43,17 @@ info:
     3. **Firma:** verificar `signature` antes de hacer nada con el evento.
     4. **Carga inicial:** al arrancar, cargar el estado con `GET /interno/asignaciones`
        (contrato `asignaciones.yaml`) y aplicar después los eventos con las reglas 1 y 2.
+
+    ## Mensajes alterados y reenviados
+
+    - **Alterado:** cambia el contenido pero no la firma, así que `signature` no coincide, el
+      consumidor responde `401` y el mensaje va directo a la DLQ sin reintentos.
+    - **Reenviado (válido):** conserva una firma correcta. Se descarta por `id` si ya se
+      procesó y por `secuencia` si es anterior al último aplicado para ese proyecto, y se
+      confirma con `2xx` sin efecto. La firma no lleva marca de tiempo, así que un evento
+      muy antiguo con `id` y `secuencia` nunca vistos sí se aplicaría: es un riesgo
+      aceptado, que mitiga el reto «defensa frente a reenvíos» (marca de tiempo y valor
+      único firmados, con ventana de tolerancia).
 
     ## Sobre común
 
@@ -274,6 +296,7 @@ components:
                 - CUPO_AGOTADO
                 - PROFESORADO_NO_DISPONIBLE
                 - PROYECTO_NO_ASIGNABLE
+                - PROYECTOS_NO_DISPONIBLE
                 - TAREAS_NO_DISPONIBLES
                 - ERROR_INTERNO
         signature:

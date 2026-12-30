@@ -52,13 +52,29 @@ info:
     `secuencia` es el número del último evento publicado para el proyecto de la
     asignación (0 mientras no se ha publicado ninguno).
 
-    ## Integración con profesorado
+    ## Integración con otros servicios
 
-    Asignaciones consume la **v1** del contrato `profesorado.yaml` a través de la fachada
-    (mTLS). La v1 identifica al profesor con un entero (`1`) y el resto del sistema con el
-    id del IdP (`prof-01`), así que Asignaciones convierte `prof-NN` en el entero `NN`
-    antes de llamar. Un `profesorId` que no tenga la forma `prof-<dígitos>` se rechaza con
-    **422** sin llamar a profesorado. Los eventos y esta API usan siempre el id del IdP.
+    Asignaciones llama a los demás servicios con un **token de servicio** del IdP
+    (`role: servicio`) y propaga `X-Correlation-Id` en todas las llamadas. Los scopes
+    siguen el formato `recurso.acción` y ese token necesita:
+
+    | Destino | Scopes |
+    |---|---|
+    | Profesorado (a través de la fachada, con mTLS) | `profesores.read`, `profesores.write` |
+    | Proyectos | `proyectos.saga` |
+    | Tareas | `tareas.planes` |
+
+    ### Profesorado (paso 2)
+
+    Consume la **v1** de `profesorado.yaml`. La v1 identifica al profesor con un entero
+    (`1`) y el resto del sistema con el id del IdP (`prof-01`), así que Asignaciones
+    convierte `prof-NN` en el entero `NN` antes de llamar. Un `profesorId` que no tenga la
+    forma `prof-<dígitos>` se rechaza con **422** sin llamar a profesorado. Los eventos y
+    esta API usan siempre el id del IdP.
+
+    La reserva de la v1 no es idempotente. Para que reintentar un paso no ocupe dos
+    huecos, antes de `reservarCupo` se consulta `GET /v1/profesores/{n}/reservas` y, si ya
+    hay una reserva de ese `proyectoId`, se reutiliza.
 
     | Respuesta de profesorado | Consecuencia |
     |---|---|
@@ -68,6 +84,37 @@ info:
     | 503, timeout o cortocircuito abierto al reservar | `CANCELADA` con `PROFESORADO_NO_DISPONIBLE` |
     | 404 al liberar (compensación) | Se da por liberado: la compensación es idempotente |
     | Cualquier otro error | `CANCELADA` con `ERROR_INTERNO` |
+
+    ### Proyectos (paso 3)
+
+    Usa `asignar` y `compensar-asignacion` de `proyectos.yaml`, con `Idempotency-Key` igual
+    al id de la asignación, de modo que reintentar el paso es seguro. La respuesta de
+    `asignar` incluye el dueño del proyecto, que se guarda como `alumnoId`.
+
+    | Respuesta de Proyectos | Consecuencia |
+    |---|---|
+    | 200 al asignar | Paso hecho; se guarda `alumnoId` |
+    | 404 o 409 al asignar (no existe o no está ENTREGADO) | `CANCELADA` con `PROYECTO_NO_ASIGNABLE` |
+    | 5xx, timeout o cortocircuito abierto al asignar | `CANCELADA` con `PROYECTOS_NO_DISPONIBLE` |
+    | 200 al compensar | Paso compensado (la operación es idempotente) |
+
+    ### Tareas (paso 4)
+
+    Usa `POST /interno/planes` con `{proyectoId, alumnoId}` de `tareas.yaml`
+    y, para compensar, `DELETE /interno/planes/{proyectoId}`.
+
+    | Respuesta de Tareas | Consecuencia |
+    |---|---|
+    | 201, o 200 si ya existía para ese alumno | Paso hecho |
+    | 409 (`PLAN_CONFLICTO`), 5xx, timeout o cortocircuito abierto | `CANCELADA` con `TAREAS_NO_DISPONIBLES` |
+    | 204 al eliminar (también si no existía) | Paso compensado |
+
+    ### Compensaciones que no se completan
+
+    Si una compensación falla porque el servicio no responde, se reintenta hasta lograrla
+    y la asignación sigue en `PENDIENTE` hasta que todas se han completado; entonces pasa a
+    `CANCELADA` y publica `AsignacionCancelada`. Así el sistema no queda a medias aunque
+    un servicio esté caído durante la compensación.
 
     ## Convenciones comunes
 
@@ -469,11 +516,13 @@ components:
       description: |
         Paso que falló. `CUPO_AGOTADO` y `PROFESORADO_NO_DISPONIBLE` (paso 2),
         `PROYECTO_NO_ASIGNABLE` (paso 3: el proyecto no existe o no está ENTREGADO),
+        `PROYECTOS_NO_DISPONIBLE` (paso 3: Proyectos no responde),
         `TAREAS_NO_DISPONIBLES` (paso 4), `ERROR_INTERNO` (cualquier otro).
       enum:
         - CUPO_AGOTADO
         - PROFESORADO_NO_DISPONIBLE
         - PROYECTO_NO_ASIGNABLE
+        - PROYECTOS_NO_DISPONIBLE
         - TAREAS_NO_DISPONIBLES
         - ERROR_INTERNO
     NuevaAsignacion:
