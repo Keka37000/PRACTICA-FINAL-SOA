@@ -1,0 +1,638 @@
+openapi: 3.1.0
+info:
+  title: Servicio de Proyectos - API
+  version: 1.0.0
+  description: >
+    Contrato OpenAPI del servicio de dominio "Proyectos".
+    Gestiona entregas de alumnos, estados (ENTREGADO -> ASIGNADO -> TERMINADO -> CALIFICADO),
+    paso y compensación de la saga de asignación, copia local sincronizada por eventos del ESB
+    y recepción de resultados informativos del servicio externo de antiplagio.
+servers:
+  - url: http://localhost:8001
+    description: Servicio interno tras el API Gateway
+
+tags:
+  - name: Proyectos
+    description: Operaciones de dominio consumidas a través del API Gateway
+  - name: Interno
+    description: Operaciones invocadas por Asignaciones, Tareas y Revisiones
+  - name: Webhooks
+    description: Recepción de resultados firmados del antiplagio
+  - name: Eventos
+    description: Consumo de eventos del bus de mensajes (ESB)
+  - name: Operación
+    description: Observabilidad, salud y métricas
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT firmado con RS256 por el IdP (claims sub, role, scope, iss, aud, exp).
+    HmacSignature:
+      type: apiKey
+      in: header
+      name: X-Signature
+      description: Firma HMAC-SHA256 (`sha256=<hex>`) sobre `<timestamp>.<nonce>.<raw_body>`.
+
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      example: 550e8400-e29b-41d4-a716-446655440000
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      example: idem-proj-alum01-0001
+
+  schemas:
+    EstadoProyecto:
+      type: string
+      enum: [ENTREGADO, ASIGNADO, TERMINADO, CALIFICADO]
+
+    EstadoAntiplagio:
+      type: string
+      enum: [PENDIENTE_ANALISIS, EN_PROCESO, COMPLETADO, ERROR]
+
+    ErrorResponse:
+      type: object
+      required: [code, message, correlationId]
+      properties:
+        code:
+          type: string
+          example: FORBIDDEN
+        message:
+          type: string
+          example: No tiene permisos para acceder a este proyecto.
+        correlationId:
+          type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+
+    ResultadoAntiplagio:
+      type: object
+      required: [estado]
+      properties:
+        estado:
+          $ref: '#/components/schemas/EstadoAntiplagio'
+        porcentaje_similitud:
+          type: number
+          minimum: 0
+          maximum: 100
+          nullable: true
+          example: 7.5
+        informe_id:
+          type: string
+          nullable: true
+          example: inf-antiplagio-101
+        analizado_en:
+          type: string
+          format: date-time
+          nullable: true
+
+    ProyectoCreateRequest:
+      type: object
+      required: [titulo]
+      properties:
+        titulo:
+          type: string
+          minLength: 3
+          maxLength: 150
+          example: Plataforma SOA de gestión de proyectos
+        descripcion:
+          type: string
+          maxLength: 2000
+          default: ""
+          example: Implementación con FastAPI, bus de mensajes y saga orquestada.
+        repositorio_url:
+          type: string
+          nullable: true
+          example: https://git.ejemplo.local/alum-01/plataforma-soa
+
+    ProyectoResponse:
+      type: object
+      required:
+        - id
+        - titulo
+        - descripcion
+        - alumno_id
+        - estado
+        - antiplagio
+        - creado_en
+        - actualizado_en
+      properties:
+        id:
+          type: string
+          example: proj-a1b2c3d4
+        titulo:
+          type: string
+        descripcion:
+          type: string
+        repositorio_url:
+          type: string
+          nullable: true
+        alumno_id:
+          type: string
+          example: alum-01
+        profesor_id:
+          type: string
+          nullable: true
+          example: prof-01
+        asignacion_id:
+          type: string
+          nullable: true
+          example: asig-001
+        estado:
+          $ref: '#/components/schemas/EstadoProyecto'
+        calificacion_final:
+          type: number
+          minimum: 0
+          maximum: 10
+          nullable: true
+          example: 9.0
+        antiplagio:
+          $ref: '#/components/schemas/ResultadoAntiplagio'
+        creado_en:
+          type: string
+          format: date-time
+        actualizado_en:
+          type: string
+          format: date-time
+        historial_estados:
+          type: array
+          items:
+            type: object
+            properties:
+              estado:
+                type: string
+              motivo:
+                type: string
+              actor:
+                type: string
+              timestamp:
+                type: string
+                format: date-time
+
+    SagaAsignarRequest:
+      type: object
+      required: [asignacion_id, profesor_id]
+      properties:
+        asignacion_id:
+          type: string
+          example: asig-2026-01
+        profesor_id:
+          type: string
+          example: prof-01
+
+    SagaCompensarRequest:
+      type: object
+      required: [asignacion_id, motivo]
+      properties:
+        asignacion_id:
+          type: string
+          example: asig-2026-01
+        motivo:
+          type: string
+          example: Fallo al abrir el plan de tareas en el servicio Tareas
+
+    TerminarProyectoRequest:
+      type: object
+      properties:
+        motivo:
+          type: string
+          default: Todas las tareas del plan han sido completadas
+
+    CalificarProyectoRequest:
+      type: object
+      properties:
+        calificacion_final:
+          type: number
+          minimum: 0
+          maximum: 10
+          nullable: true
+          example: 8.75
+        revision_id:
+          type: string
+          nullable: true
+          example: rev-001
+        motivo:
+          type: string
+          default: Proyecto calificado por el profesor supervisor
+
+    WebhookAntiplagioRequest:
+      type: object
+      required: [proyecto_id, porcentaje_similitud]
+      properties:
+        proyecto_id:
+          type: string
+          example: proj-a1b2c3d4
+        porcentaje_similitud:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 6.4
+        estado:
+          $ref: '#/components/schemas/EstadoAntiplagio'
+          default: COMPLETADO
+        informe_id:
+          type: string
+          nullable: true
+          example: rep-antiplagio-442
+
+    EventoESBRequest:
+      type: object
+      required: [id, tipo, secuencia, payload]
+      properties:
+        id:
+          type: string
+          example: evt-0001
+        tipo:
+          type: string
+          enum: [ProyectoAsignado, AsignacionCancelada]
+        secuencia:
+          type: integer
+          minimum: 1
+          example: 1
+        timestamp:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          required: [proyecto_id]
+          properties:
+            proyecto_id:
+              type: string
+              example: proj-a1b2c3d4
+            profesor_id:
+              type: string
+              nullable: true
+              example: prof-01
+            asignacion_id:
+              type: string
+              nullable: true
+              example: asig-2026-01
+
+paths:
+  /v1/proyectos:
+    get:
+      tags: [Proyectos]
+      summary: Listar proyectos visibles según el rol del usuario
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: estado
+          in: query
+          schema:
+            $ref: '#/components/schemas/EstadoProyecto'
+      responses:
+        '200':
+          description: Lista de proyectos filtrada (alumno los suyos, profesor los asignados, admin todos)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProyectoResponse'
+        '401':
+          description: Token ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Sin permisos suficientes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      tags: [Proyectos]
+      summary: Entregar un nuevo proyecto (idempotente)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProyectoCreateRequest'
+      responses:
+        '201':
+          description: Proyecto creado en estado ENTREGADO (o respuesta idempotente reproducida)
+          headers:
+            X-Idempotent-Replayed:
+              schema:
+                type: string
+            X-Degraded-Dependency:
+              description: Presente si el servicio antiplagio no respondió y se degradó el envío
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '401':
+          description: No autenticado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Solo alumnos con scope proyectos:write pueden entregar proyectos
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Clave de idempotencia reutilizada con distinto cuerpo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/proyectos/{proyecto_id}:
+    get:
+      tags: [Proyectos]
+      summary: Consultar detalle de un proyecto
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Detalle del proyecto (incluye resultado de antiplagio informativo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '403':
+          description: Recurso ajeno al usuario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Proyecto no encontrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/proyectos/{proyecto_id}/reintentar-antiplagio:
+    post:
+      tags: [Proyectos]
+      summary: Reenviar un proyecto al antiplagio si quedó degradado
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Reenvío aceptado por el antiplagio
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '503':
+          description: Servicio antiplagio no disponible o cortocircuito abierto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/interno/proyectos/{proyecto_id}/asignar:
+    post:
+      tags: [Interno]
+      summary: Paso 3 de la saga de asignación (ENTREGADO -> ASIGNADO)
+      security:
+        - BearerAuth: []
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SagaAsignarRequest'
+      responses:
+        '200':
+          description: Proyecto pasado a ASIGNADO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '409':
+          description: Estado incompatible para asignar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/interno/proyectos/{proyecto_id}/compensar-asignacion:
+    post:
+      tags: [Interno]
+      summary: Compensación de la saga de asignación (ASIGNADO -> ENTREGADO)
+      security:
+        - BearerAuth: []
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SagaCompensarRequest'
+      responses:
+        '200':
+          description: Compensación aplicada (idempotente)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+
+  /v1/interno/proyectos/{proyecto_id}/terminar:
+    post:
+      tags: [Interno]
+      summary: Aviso de Tareas al completar el plan (ASIGNADO -> TERMINADO)
+      security:
+        - BearerAuth: []
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TerminarProyectoRequest'
+      responses:
+        '200':
+          description: Proyecto marcado como TERMINADO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '409':
+          description: El proyecto no está en estado ASIGNADO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/interno/proyectos/{proyecto_id}/calificar:
+    post:
+      tags: [Interno]
+      summary: Aviso de Revisiones al guardar calificación (TERMINADO -> CALIFICADO)
+      security:
+        - BearerAuth: []
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: proyecto_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalificarProyectoRequest'
+      responses:
+        '200':
+          description: Proyecto marcado como CALIFICADO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '409':
+          description: Solo se puede calificar un proyecto en estado TERMINADO
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/webhooks/antiplagio:
+    post:
+      tags: [Webhooks]
+      summary: Recibir resultado firmado del antiplagio (directo o vía gateway)
+      security:
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - name: X-Timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookAntiplagioRequest'
+      responses:
+        '200':
+          description: Porcentaje de similitud guardado en el proyecto
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProyectoResponse'
+        '401':
+          description: Firma HMAC inválida o fuera de ventana temporal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Reenvío (replay) detectado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/eventos:
+    post:
+      tags: [Eventos]
+      summary: Consumir eventos del ESB (ProyectoAsignado, AsignacionCancelada)
+      security:
+        - HmacSignature: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventoESBRequest'
+      responses:
+        '200':
+          description: Evento confirmado (procesado, duplicado o atrasado)
+        '401':
+          description: Firma HMAC del bus inválida
+        '422':
+          description: Mensaje envenenado o formato inválido (el ESB debe enviarlo a DLQ)
+
+  /health:
+    get:
+      tags: [Operación]
+      summary: Comprobación de salud del servicio y almacenamiento
+      responses:
+        '200':
+          description: Servicio sano o degradado
+
+  /metrics:
+    get:
+      tags: [Operación]
+      summary: Métricas en formato Prometheus
+      responses:
+        '200':
+          description: Métricas en texto plano
