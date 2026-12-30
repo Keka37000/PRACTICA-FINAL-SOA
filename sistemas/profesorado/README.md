@@ -5,10 +5,10 @@ Servicio nuevo que sustituye al legado de profesorado: guarda los datos de los p
 ## Funciones
 
 - **API REST nativa:** ofrece directamente en REST lo que el legado ofrecía en XML-RPC, sin necesidad de adaptador.
-- **Identificadores del sistema:** usa los mismos ids que el IdP (`prof-01`), en lugar de los identificadores de empleado del legado.
+- **Identificadores del sistema:** usa los mismos ids que el IdP (`prof-01`), en lugar de los ids numéricos del legado.
 - **Consulta de profesores:** devuelve los datos de un profesor y su carga docente: cuántos proyectos supervisa y su cupo máximo.
 - **Reservas de cupo:** reserva y libera huecos en el cupo de un profesor. A diferencia del legado, las reservas aceptan una `Idempotency-Key`, de modo que una reserva repetida no ocupa dos huecos.
-- **Migración de datos:** cuando se activa la migración, importa los profesores y sus cupos tal como están en ese momento en el legado, a través del adaptador, y a partir de ahí trabaja solo con sus propios datos. Si se reinicia con la migración todavía activa, conserva sus datos y no vuelve a importar, para no perder las reservas hechas desde la activación. Al arrancar con la migración desactivada, vacía sus datos, de modo que la siguiente activación parte del estado real del legado y no de uno antiguo.
+- **Migración de datos:** cuando se activa la migración, importa los profesores, sus cupos y sus reservas tal como están en ese momento en el legado, a través del adaptador. Las reservas nuevas siguen la numeración a partir de la última importada, para no repetir ids, y a partir de ahí trabaja solo con sus propios datos. Si se reinicia con la migración todavía activa, conserva sus datos y no vuelve a importar, para no perder las reservas hechas desde la activación. Al arrancar con la migración desactivada, vacía sus datos, de modo que la siguiente activación parte del estado real del legado y no de uno antiguo.
 
 ## Endpoints
 

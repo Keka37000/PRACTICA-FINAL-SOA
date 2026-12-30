@@ -5,11 +5,11 @@ Capa que se sitúa delante del legado de profesorado y lo hace accesible al rest
 ## Funciones
 
 - **Traducción de protocolo:** convierte las peticiones REST en llamadas XML-RPC al legado, y sus respuestas en JSON.
-- **Traducción de identificadores:** convierte los ids del sistema (`prof-01`) en los identificadores de empleado del legado (`EMP-0042`) y viceversa.
+- **Traducción de campos:** convierte los nombres de campo del legado (`cupo_maximo`) en los del contrato (`cupoMaximo`) y viceversa. Los ids de profesor son los mismos enteros en el legado y en la v1 (`1`).
 - **Traducción de errores:** transforma los fallos del legado (profesor inexistente, cupo lleno) en errores HTTP claros con el formato común del sistema.
 - **Timeouts:** si el legado tarda más de lo permitido, corta la espera y responde con un error, en lugar de dejar bloqueada la saga.
 - **Cortocircuito:** si el legado falla varias veces seguidas, deja de llamarlo durante un tiempo y responde con un error inmediato. Pasado ese tiempo, vuelve a probar.
-- **Sin reintentos a ciegas:** las operaciones de reserva no se repiten automáticamente, porque el legado no es idempotente. Antes de repetir una reserva se consulta la carga docente del profesor.
+- **Sin reintentos a ciegas:** las operaciones de reserva no se repiten automáticamente, porque el legado no es idempotente. Si quien llama necesita repetir una reserva, primero debe comprobar si ya existe, con `GET /profesores/{id}/reservas`. Lo mismo ocurre tras un timeout: el legado puede haber guardado la reserva aunque el adaptador haya respondido con un error, y en ese caso hay que buscarla en el listado y liberarla.
 
 ## Endpoints
 
@@ -17,8 +17,12 @@ Capa que se sitúa delante del legado de profesorado y lo hace accesible al rest
 |---|---|
 | `GET /profesores/{id}` | `obtenerProfesor` |
 | `GET /profesores/{id}/carga` | `cargaDocente` |
+| `GET /profesores/{id}/reservas` | `listarProfesores`, filtrado por profesor |
 | `POST /profesores/{id}/reservas` | `reservarCupo` |
 | `DELETE /profesores/{id}/reservas/{reserva}` | `liberarCupo` |
+| `GET /profesores` | `listarProfesores` |
+
+`GET /profesores` es interno: solo lo usa "Profesorado" para importar los datos del legado, y no forma parte del contrato de profesorado.
 
 ## Configuración
 
