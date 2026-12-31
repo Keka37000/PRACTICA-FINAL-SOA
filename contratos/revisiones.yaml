@@ -2,47 +2,9 @@ openapi: 3.1.0
 info:
   title: API de Revisiones
   version: 1.0.0
-  description: |
-    Calificación y comentario final del profesor. Una revisión por proyecto.
-
-    Antes de calificar consulta `GET /proyectos/{proyectoId}` en Proyectos, con el token del
-    profesor, y exige estado `TERMINADO`. Tras guardar, llama a
-    `POST /interno/proyectos/{proyectoId}/calificar` con un token JWT de `role: servicio`
-    y scope `proyectos.estado`. El cuerpo contiene obligatoriamente `calificacion_final`
-    con la nota guardada y `revision_id` con el UUID de la revisión creada. `motivo` puede
-    incluirse con un texto descriptivo. El esquema exacto es
-    `NotificacionCalificacionProyecto`:
-
-    ```json
-    {
-      "calificacion_final": 8.5,
-      "revision_id": "d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174",
-      "motivo": "Proyecto calificado por el profesor supervisor"
-    }
-    ```
-
-    Si Proyectos no responde, Revisiones conserva y reintenta la notificación pendiente.
-    Una vez persistida la revisión, un fallo de esta notificación no deshace la revisión ni
-    cambia la respuesta `201`. La operación de Proyectos debe ser idempotente. El estado de
-    esa notificación es interno y no forma parte de la representación pública de la revisión.
-
-    Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
-    Toda respuesta devuelve `X-Correlation-Id`. En `POST /revisiones`, primero se autentica y
-    autoriza al profesor para ese proyecto y se valida la petición; después se comprueba la
-    `Idempotency-Key`, que se guarda por usuario:
-
-    - Misma clave y mismo cuerpo: respuesta original, sin volver a consultar Proyectos.
-    - Misma clave y otro cuerpo: 409 `IDEMPOTENCY_KEY_REUSADA`.
-    - Clave nueva: se consulta Proyectos y se aplican las reglas normales (estado `TERMINADO`).
-
-    La clave solo se guarda cuando la revisión queda persistida, en la misma escritura que
-    ella. Los errores previos que no crean la revisión (por ejemplo, `PROYECTO_NO_TERMINADO`
-    o `PROYECTOS_NO_DISPONIBLE`) no se guardan: al reintentar se vuelve a consultar
-    Proyectos. Una clave ya guardada con otro cuerpo sigue respondiendo 409
-    `IDEMPOTENCY_KEY_REUSADA`, sin consultar Proyectos.
-
-    La copia local proyecto → profesor y alumno se carga con `GET /interno/asignaciones`
-    y se mantiene con los eventos.
+  description: Calificación y comentario final del profesor, uno por proyecto. Solo se califica un
+    proyecto TERMINADO. Al guardar la revisión, avisa a Proyectos con
+    'POST /interno/proyectos/{proyectoId}/calificar' (esquema 'NotificacionCalificacionProyecto').
 servers:
 - url: http://revisiones:8004
   description: Red interna de Docker. Puerto provisional.
@@ -52,7 +14,7 @@ paths:
       operationId: listarRevisiones
       summary: Revisión de un proyecto
       description: |
-        Requiere JWT Bearer válido con el scope `revisiones.read`. El alumno debe ser dueño
+        Requiere JWT Bearer válido con el scope 'revisiones.read'. El alumno debe ser dueño
         del proyecto o el usuario debe ser el profesor asignado. El admin recibe 403.
       security:
       - bearerAuth:
@@ -93,8 +55,10 @@ paths:
       operationId: crearRevision
       summary: Califica un proyecto terminado
       description: |
-        Requiere JWT Bearer válido con el scope `revisiones.write`. Solo el profesor
-        asignado puede calificar el proyecto.
+        Requiere JWT Bearer válido con el scope 'revisiones.write'. Solo el profesor
+        asignado puede calificar el proyecto. Antes de crearla, consulta 'GET /proyectos/{proyectoId}' 
+        en Proyectos con el token del profesor para comprobar que está 'TERMINADO'. Por eso 
+        el token necesita también el scope 'proyectos.read'.
       security:
       - bearerAuth:
         - revisiones.write
@@ -135,7 +99,7 @@ paths:
         '403':
           $ref: '#/components/responses/PermisoDenegado'
         '409':
-          description: '`PROYECTO_NO_TERMINADO`, `REVISION_YA_EXISTE` o `IDEMPOTENCY_KEY_REUSADA`.'
+          description: "'PROYECTO_NO_TERMINADO', 'REVISION_YA_EXISTE' o 'IDEMPOTENCY_KEY_REUSADA'."
           headers:
             X-Correlation-Id:
               $ref: '#/components/headers/XCorrelationId'
@@ -164,8 +128,8 @@ paths:
     post:
       operationId: recibirEvento
       summary: Recibe un evento del bus
-      description: 'Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT: se verifica la
-        firma HMAC del sobre. Se aplican las reglas del consumidor de `eventos.yaml`.'
+      description: Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT, se verifica la
+        firma HMAC del sobre. Se aplican las reglas del consumidor de 'eventos.yaml'.
       security: []
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
@@ -324,16 +288,16 @@ components:
       type: object
       additionalProperties: false
       required:
-      - calificacion_final
-      - revision_id
+      - calificacionFinal
+      - revisionId
       properties:
-        calificacion_final:
+        calificacionFinal:
           type: number
           minimum: 0
           maximum: 10
           multipleOf: 0.01
           example: 8.5
-        revision_id:
+        revisionId:
           type: string
           format: uuid
           example: d4e8b2a6-1c37-4f09-b5d2-8a6f3e90c174

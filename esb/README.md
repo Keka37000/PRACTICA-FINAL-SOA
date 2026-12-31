@@ -15,6 +15,22 @@ Bus de mensajes propio por el que los servicios se comunican de forma asíncrona
 
 Cada mensaje lleva un `id` único y un número de `secuencia`. Los consumidores usan el `id` para descartar duplicados y la `secuencia` para descartar eventos que llegan atrasados. El formato completo está en `contratos/`.
 
+## Suscripción
+
+Cada servicio se suscribe al arrancar con `POST /suscripciones` y recibe los eventos en su ruta `POST /interno/eventos`. Suscribirse dos veces no tiene efecto. Si el bus todavía no ha arrancado, el servicio lo reintenta hasta lograrlo.
+
+| Servicio | Eventos |
+|---|---|
+| "Proyectos" | `ProyectoAsignado`, `AsignacionCancelada` |
+| "Tareas" | `ProyectoAsignado`, `AsignacionCancelada` |
+| "Revisiones" | `ProyectoAsignado`, `AsignacionCancelada` |
+
+## Mensajes alterados y reenviados
+
+- **Alterado:** la firma no coincide, así que el consumidor responde 401 y el mensaje va directo a la DLQ, sin reintentos.
+- **Reenviado:** la firma es válida, pero el consumidor lo descarta por su `id` o por su `secuencia` y responde 2xx.
+- **Riesgo aceptado:** la firma no incluye la fecha, así que un evento antiguo que nunca llegó a su destino se aceptaría si su `secuencia` es mayor que la última aplicada. Se evitaría firmando también una marca de tiempo y un valor único.
+
 ## Configuración
 
 | Variable | Descripción |

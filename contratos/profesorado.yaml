@@ -1,7 +1,9 @@
 openapi: 3.1.0
 info:
   title: Sistema de listado de profesores
-  description: Servicio que devuelve información de profesores a través de un adaptador para el sistema legado (v1) y el servicio de "Profesorado" (v2).
+  description: Servicio que devuelve información de profesores a través
+    de un adaptador para el sistema legado (v1) y el servicio de "Profesorado"
+    (v2).
   version: 2.0.0
 servers:
   - url: http://fachada:<PUERTO>
