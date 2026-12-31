@@ -2,31 +2,9 @@ openapi: 3.1.0
 info:
   title: API de Tareas
   version: 1.0.0
-  description: |
-    Tareas que el profesor plantea y el alumno completa.
-
-    La saga de asignación abre el plan en estado `PREPARACION`. El profesor asignado añade
-    una o más tareas en ese estado y después publica el plan. Solo entonces el alumno puede
-    consultar y completar sus tareas. Publicar congela la lista: ya no se admiten tareas
-    nuevas. No se puede publicar un plan vacío.
-
-    El estado pasa de `PREPARACION` a `PUBLICADO` al publicarse y a `TERMINADO` cuando el
-    alumno completa todas las tareas publicadas. Al completar la última, Tareas persiste la
-    notificación a `POST /interno/proyectos/{proyectoId}/terminar` en Proyectos (token de
-    servicio con `role: servicio` y scope `proyectos.estado`). El cuerpo sigue el esquema
-    `NotificacionTerminarProyecto`. Si Proyectos no responde, la notificación pendiente se
-    reintenta; la operación de Proyectos debe ser idempotente.
-
-    Errores `{code, message, correlationId}`; un recurso ajeno responde siempre 403.
-    Toda respuesta devuelve `X-Correlation-Id`. En `POST /tareas`, primero se autentica y
-    autoriza al profesor y se valida la petición; después se comprueba la
-    `Idempotency-Key`, que se guarda por usuario, antes del estado del plan. Con el mismo
-    cuerpo devuelve la respuesta original, aunque el plan ya esté publicado o terminado;
-    con otro cuerpo, 409 `IDEMPOTENCY_KEY_REUSADA`. La clave solo se guarda si la tarea
-    se crea, en la misma escritura.
-
-    La copia local proyecto → profesor y alumno se carga con `GET /interno/asignaciones`
-    y se mantiene con los eventos.
+  description: Tareas que el profesor plantea en cada proyecto y que el alumno completa. El plan pasa
+    por PREPARACION, PUBLICADO y TERMINADO. Al terminar, avisa a Proyectos con
+    'POST /interno/proyectos/{proyectoId}/terminar' (esquema 'NotificacionTerminarProyecto').
 servers:
 - url: http://tareas:8003
   description: Red interna de Docker. Puerto provisional.
@@ -36,9 +14,9 @@ paths:
       operationId: obtenerPlan
       summary: Plan y tareas de un proyecto
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.read`. El profesor asignado puede
+        Requiere JWT Bearer válido con el scope 'tareas.read'. El profesor asignado puede
         consultar el plan en cualquier estado. El alumno dueño solo puede consultarlo cuando
-        está `PUBLICADO` o `TERMINADO`; antes de la publicación recibe 404. El admin recibe
+        está 'PUBLICADO' o 'TERMINADO'; antes de la publicación recibe 404. El admin recibe
         403.
       security:
       - bearerAuth:
@@ -94,8 +72,8 @@ paths:
       operationId: crearTarea
       summary: Crea una tarea
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el profesor asignado
-        puede crear tareas y únicamente mientras el plan está en `PREPARACION`. Después de
+        Requiere JWT Bearer válido con el scope 'tareas.write'. Solo el profesor asignado
+        puede crear tareas y únicamente mientras el plan está en 'PREPARACION'. Después de
         publicar, la lista de tareas queda congelada.
       security:
       - bearerAuth:
@@ -137,7 +115,7 @@ paths:
         '403':
           $ref: '#/components/responses/PermisoDenegado'
         '409':
-          description: '`PLAN_NO_ABIERTO`, `PLAN_PUBLICADO`, `PLAN_TERMINADO` o `IDEMPOTENCY_KEY_REUSADA`.'
+          description: "'PLAN_NO_ABIERTO', 'PLAN_PUBLICADO', 'PLAN_TERMINADO' o 'IDEMPOTENCY_KEY_REUSADA'."
           headers:
             X-Correlation-Id:
               $ref: '#/components/headers/XCorrelationId'
@@ -154,11 +132,11 @@ paths:
       operationId: publicarPlan
       summary: Publica el plan de tareas para el alumno
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el profesor asignado.
-        El plan debe estar en `PREPARACION` y contener al menos una tarea. La publicación
-        cambia el estado a `PUBLICADO` y congela la lista de tareas de forma atómica:
+        Requiere JWT Bearer válido con el scope 'tareas.write'. Solo el profesor asignado.
+        El plan debe estar en 'PREPARACION' y contener al menos una tarea. La publicación
+        cambia el estado a 'PUBLICADO' y congela la lista de tareas de forma atómica:
         cualquier creación concurrente queda incluida antes de publicar o se rechaza.
-        Repetir la operación si ya está `PUBLICADO` o `TERMINADO` devuelve el plan actual
+        Repetir la operación si ya está 'PUBLICADO' o 'TERMINADO' devuelve el plan actual
         sin cambiarlo.
       security:
       - bearerAuth:
@@ -228,12 +206,12 @@ paths:
       operationId: completarTarea
       summary: Marca una tarea como completada
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.write`. Solo el alumno dueño del
+        Requiere JWT Bearer válido con el scope 'tareas.write'. Solo el alumno dueño del
         proyecto. Después de autorizarlo, si la tarea ya está completada se responde 200,
-        aunque el plan esté `TERMINADO`, sin crear otra notificación a Proyectos (una
+        aunque el plan esté 'TERMINADO', sin crear otra notificación a Proyectos (una
         pendiente se sigue reintentando). Si no está completada, el plan debe estar
-        `PUBLICADO`; en `PREPARACION` responde 409. Al completar todas las tareas
-        publicadas, el plan queda `TERMINADO` y se notifica a Proyectos.
+        'PUBLICADO'; en 'PREPARACION' responde 409. Al completar todas las tareas
+        publicadas, el plan queda 'TERMINADO' y se notifica a Proyectos.
       security:
       - bearerAuth:
         - tareas.write
@@ -302,8 +280,8 @@ paths:
       operationId: abrirPlan
       summary: Abre el plan (paso 4 de la saga)
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
-        Crea el plan en estado `PREPARACION`; solo el profesor asignado puede añadir tareas.
+        Requiere JWT Bearer válido con el scope 'tareas.planes' y el rol 'servicio'.
+        Crea el plan en estado 'PREPARACION'; solo el profesor asignado puede añadir tareas.
       security:
       - bearerAuth:
         - tareas.planes
@@ -369,7 +347,7 @@ paths:
       operationId: eliminarPlan
       summary: Elimina el plan (compensación)
       description: |
-        Requiere JWT Bearer válido con el scope `tareas.planes` y el rol `servicio`.
+        Requiere JWT Bearer válido con el scope 'tareas.planes' y el rol 'servicio'.
       security:
       - bearerAuth:
         - tareas.planes
@@ -397,8 +375,8 @@ paths:
     post:
       operationId: recibirEvento
       summary: Recibe un evento del bus
-      description: 'Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT: se verifica la
-        firma HMAC del sobre. Se aplican las reglas del consumidor de `eventos.yaml`.'
+      description: Solo lo llama el bus; el gateway no publica esta ruta. No usa JWT, se verifica la
+        firma HMAC del sobre. Se aplican las reglas del consumidor de 'eventos.yaml'.
       security: []
       parameters:
       - $ref: '#/components/parameters/CorrelationId'

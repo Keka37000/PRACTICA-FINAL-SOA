@@ -22,6 +22,23 @@ Registra qué profesor supervisa cada proyecto y orquesta la saga de asignación
 
 Si el sistema de profesorado no responde, la asignación termina en CANCELADA con un error claro. El estado de cada paso se guarda en el fichero JSON, de modo que la saga se retoma donde se quedó si el servicio se reinicia.
 
+### Qué ocurre si falla un paso
+
+| Fallo | Resultado |
+|---|---|
+| Profesorado no responde al validar | 503 `PROFESORADO_NO_DISPONIBLE`; no se crea la asignación |
+| El profesor no tiene cupo | CANCELADA con `CUPO_AGOTADO` |
+| Profesorado no responde al reservar | CANCELADA con `PROFESORADO_NO_DISPONIBLE` |
+| El proyecto no existe o no está ENTREGADO | CANCELADA con `PROYECTO_NO_ASIGNABLE` |
+| "Proyectos" no responde | CANCELADA con `PROYECTOS_NO_DISPONIBLE` |
+| "Tareas" no responde o el plan es de otro alumno | CANCELADA con `TAREAS_NO_DISPONIBLES` |
+| Cualquier otro error | CANCELADA con `ERROR_INTERNO` |
+
+- **Reserva repetida:** antes de reservar se listan las reservas del profesor y, si ya hay una de ese proyecto, se reutiliza.
+- **Paso sin respuesta:** si un paso termina en timeout o 5xx no se sabe si llegó a hacerse, así que también se compensa: se libera la reserva de ese proyecto, se llama a `compensar-asignacion` o se elimina el plan.
+- **Compensación fallida:** se reintenta hasta lograrla. Mientras tanto la asignación sigue en PENDIENTE; después pasa a CANCELADA y publica `AsignacionCancelada`.
+- **Token de servicio:** necesita los scopes `profesores.read`, `profesores.write`, `proyectos.saga` y `tareas.planes`.
+
 ## Configuración
 
 | Variable | Descripción |

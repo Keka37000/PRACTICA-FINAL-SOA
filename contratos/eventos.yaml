@@ -3,86 +3,17 @@ info:
   title: Eventos de asignación de proyectos
   version: 1.0.0
   description: |
-    Eventos de dominio que publica **Asignaciones** en el bus de mensajes y que consumen
-    **Proyectos**, **Tareas** y **Revisiones** para mantener su copia local de la relación
-    proyecto → profesor.
+    Eventos que publica Asignaciones en el bus y que reciben Proyectos, Tareas y Revisiones
+    en `POST /interno/eventos`.
 
-    Contrato anterior a la implementación (C1). Los ejemplos de los mensajes son
-    ejecutables: `pruebas/contratos/test_contratos_ejemplos.py` los valida contra su esquema
-    y comprueba que su firma es correcta.
-
-    ## Entrega
-
-    - El productor publica en el bus; el bus entrega cada evento con `POST` HTTP al
-      suscriptor, con el sobre como cuerpo JSON y la cabecera `X-Correlation-Id`.
-    - **Confirmación:** un `2xx` confirma el mensaje.
-    - **Fallo transitorio** (`5xx`, timeout, sin conexión): el bus reintenta con espera
-      exponencial más jitter hasta `MAX_RETRIES` y después lo manda a la cola de mensajes
-      muertos (DLQ).
-    - **Mensaje rechazado** (`4xx`, por ejemplo firma inválida o cuerpo malformado): no se
-      reintenta, va directo a la DLQ. El consumidor responde `401` si la firma es inválida
-      y `400` si el sobre no cumple el esquema.
-    - La entrega es **al menos una vez**: pueden llegar duplicados y desordenados.
-
-    ## Suscriptores
-
-    Cada servicio se suscribe al arrancar con `POST /suscripciones` del bus (es idempotente)
-    y reintenta hasta lograrlo, porque el bus puede arrancar después.
-
-    | Servicio | Topics | Ruta que recibe los eventos |
-    |---|---|---|
-    | Tareas | `ProyectoAsignado`, `AsignacionCancelada` | `POST /interno/eventos` |
-    | Revisiones | `ProyectoAsignado`, `AsignacionCancelada` | `POST /interno/eventos` |
-    | Proyectos | `ProyectoAsignado`, `AsignacionCancelada` | `POST /v1/eventos` |
-
-    ## Reglas del consumidor
-
-    1. **Idempotencia:** descartar (y confirmar con `2xx`) todo evento cuyo `id` ya procesó.
-    2. **Orden:** para cada `data.proyectoId` se guarda la `secuencia` del último evento
-       aplicado y se descarta (con `2xx`) el que llega con `secuencia` menor o igual.
-    3. **Firma:** verificar `signature` antes de hacer nada con el evento.
-    4. **Carga inicial:** al arrancar, cargar el estado con `GET /interno/asignaciones`
-       (contrato `asignaciones.yaml`) y aplicar después los eventos con las reglas 1 y 2.
-
-    ## Mensajes alterados y reenviados
-
-    - **Alterado:** cambia el contenido pero no la firma, así que `signature` no coincide, el
-      consumidor responde `401` y el mensaje va directo a la DLQ sin reintentos.
-    - **Reenviado (válido):** conserva una firma correcta. Se descarta por `id` si ya se
-      procesó y por `secuencia` si es anterior al último aplicado para ese proyecto, y se
-      confirma con `2xx` sin efecto. La firma no lleva marca de tiempo, así que un evento
-      muy antiguo con `id` y `secuencia` nunca vistos sí se aplicaría: es un riesgo
-      aceptado, que mitiga el reto «defensa frente a reenvíos» (marca de tiempo y valor
-      único firmados, con ventana de tolerancia).
-
-    ## Sobre común
-
-    Todos los eventos llevan `id`, `secuencia`, `type`, `version`, `occurredAt`,
-    `correlationId`, `data` y `signature`.
-
-    `secuencia` es **por proyecto** (`data.proyectoId`), no por asignación: un proyecto
-    puede tener una asignación cancelada y otra nueva después, y una secuencia por
-    asignación haría que el consumidor descartara la nueva.
-
-    ## Firma
-
-    `signature = "sha256=" + hex(HMAC-SHA256(secreto, forma_canónica))`, donde la forma
-    canónica es el sobre **sin** el campo `signature`, serializado como JSON con:
-
-    - las claves de todos los objetos ordenadas alfabéticamente (por punto de código),
-    - sin espacios ni saltos de línea (`,` y `:` como únicos separadores),
-    - codificación UTF-8 sin escapar los caracteres no ASCII,
-    - solo enteros como números (sin decimales ni notación científica).
-
-    Python: `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
-    JavaScript: serializar con las claves ordenadas de forma recursiva, porque
-    `JSON.stringify` mantiene el orden de inserción. El secreto es `HMAC_SECRET` y se
-    compara la firma en tiempo constante.
-
-    ## Evolución
-
-    Un cambio compatible (campo opcional nuevo) mantiene `version`. Uno incompatible sube
-    `version` y durante la transición se publican las dos versiones.
+    - **Entrega:** al menos una vez. Un 2xx confirma el evento; con 5xx o timeout se
+      reintenta, y con 4xx va directo a la DLQ.
+    - **Consumidor:** verifica la firma, descarta los `id` ya procesados y los eventos con
+      `secuencia` menor o igual que la última aplicada a ese proyecto. La numeración es por
+      proyecto, no por asignación.
+    - **Firma:** `signature = "sha256=" + hex(HMAC-SHA256(HMAC_SECRET, evento))`, con el
+      evento sin `signature`, en JSON UTF-8, con las claves ordenadas y sin espacios. En
+      Python: `json.dumps(evento, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
 defaultContentType: application/json
 servers:
   bus:

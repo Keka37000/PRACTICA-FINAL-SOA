@@ -15,4 +15,4 @@ Contrato formal de cada servicio de dominio, del sistema de profesorado y de cad
 
 ## Versionado
 
-Cada contrato es un único fichero que recoge todas sus versiones vigentes, con las rutas de cada una bajo su prefijo (`/v1/…`, `/v2/…`). Cuando un cambio es incompatible, se añade una versión nueva que convive con la anterior mientras haya consumidores que la usen. Las rutas de la versión antigua se marcan como obsoletas en el contrato y sus respuestas incluyen las cabeceras `Deprecation`, `Sunset` y `Link`, que apunta a la versión que la sustituye.
+Cada contrato es un único fichero e indica su versión. Solo el sistema de profesorado tiene dos versiones a la vez, así que es el único cuyas rutas llevan prefijo (`/v1/…`, `/v2/…`); las de los demás servicios van sin él. Cuando un cambio es incompatible, se añade una versión nueva que convive con la anterior mientras haya consumidores que la usen. Las rutas de la versión antigua se marcan como obsoletas en el contrato y sus respuestas incluyen las cabeceras `Deprecation`, `Sunset` y `Link`, que apunta a la versión que la sustituye.

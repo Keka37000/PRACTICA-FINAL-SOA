@@ -3,133 +3,9 @@ info:
   title: API de Asignaciones
   version: 1.0.0
   summary: Profesor supervisor de cada proyecto y orquestación de la saga de asignación.
-  description: |
-    Servicio **Asignaciones**. Registra qué profesor supervisa cada proyecto y orquesta la
-    saga de asignación (ver la tabla de pasos y compensaciones más abajo).
-
-    Contrato anterior a la implementación (C1). Todo cambio incompatible se hace con una
-    versión nueva que convive con esta (ver `contratos/README.md`).
-
-    ## Autenticación y autorización
-
-    Todas las rutas salvo `/health` exigen `Authorization: Bearer <JWT>` (RS256, verificado
-    por el servicio: firma, algoritmo, caducidad, emisor y audiencia). Además de los scopes,
-    el servicio comprueba que el recurso pertenece al usuario del token (`sub`).
-
-    | Operación | Alumno | Profesor | Admin | Scope |
-    |---|---|---|---|---|
-    | `POST /asignaciones` | No (403) | No (403) | Sí | `asignaciones.write` |
-    | `GET /asignaciones` | Las de sus proyectos | Las suyas | Todas | `asignaciones.read` |
-    | `GET /asignaciones/{id}` | Solo si es de su proyecto | Solo si es suya | Sí | `asignaciones.read` |
-    | `GET /interno/asignaciones` | No (403) | No (403) | No (403) | `asignaciones.sync` (token de servicio) |
-
-    Un recurso ajeno responde siempre **403**, nunca 404 (decisión de autorización).
-    El límite de uso por API Key (**429**) lo aplica el gateway, no este servicio.
-
-    ## Asignación asíncrona
-
-    `POST /asignaciones` valida y crea la asignación y responde **202** con estado
-    `PENDIENTE`. La saga se ejecuta después y el estado final (`CONFIRMADA` o `CANCELADA`)
-    se consulta con `GET /asignaciones/{id}`. Así la saga puede retomarse tras un reinicio
-    del servicio sin que el cliente quede esperando.
-
-    | Paso | Servicio | Acción | Compensación |
-    |---|---|---|---|
-    | 1 `crear_asignacion` | Asignaciones | Crea la asignación en PENDIENTE | CANCELADA y publica `AsignacionCancelada` |
-    | 2 `reservar_cupo` | Profesorado (vía fachada) | `reservarCupo` | `liberarCupo` |
-    | 3 `asignar_proyecto` | Proyectos | ENTREGADO → ASIGNADO | Vuelve a ENTREGADO |
-    | 4 `abrir_plan_tareas` | Tareas | Abre el plan de tareas | Elimina el plan |
-    | 5 `confirmar` | Asignaciones | CONFIRMADA y publica `ProyectoAsignado` | — (último paso) |
-
-    Una asignación `CONFIRMADA` no se puede cambiar. Un proyecto tiene como máximo una
-    asignación `PENDIENTE` o `CONFIRMADA`; tras una `CANCELADA` se puede volver a asignar.
-
-    `alumnoId` se desconoce al crear la asignación: lo devuelve Proyectos en el paso 3.
-
-    ## Eventos
-
-    Publica `ProyectoAsignado` y `AsignacionCancelada` (contrato `eventos.yaml`).
-    `secuencia` es el número del último evento publicado para el proyecto de la
-    asignación (0 mientras no se ha publicado ninguno).
-
-    ## Integración con otros servicios
-
-    Asignaciones llama a los demás servicios con un **token de servicio** del IdP
-    (`role: servicio`) y propaga `X-Correlation-Id` en todas las llamadas. Los scopes
-    siguen el formato `recurso.acción` y ese token necesita:
-
-    | Destino | Scopes |
-    |---|---|
-    | Profesorado (a través de la fachada, con mTLS) | `profesores.read`, `profesores.write` |
-    | Proyectos | `proyectos.saga` |
-    | Tareas | `tareas.planes` |
-
-    ### Profesorado (paso 2)
-
-    Consume la **v1** de `profesorado.yaml`. La v1 identifica al profesor con un entero
-    (`1`) y el resto del sistema con el id del IdP (`prof-01`), así que Asignaciones
-    convierte `prof-NN` en el entero `NN` antes de llamar. Un `profesorId` que no tenga la
-    forma `prof-<dígitos>` se rechaza con **422** sin llamar a profesorado. Los eventos y
-    esta API usan siempre el id del IdP.
-
-    La reserva de la v1 no es idempotente. Para que reintentar un paso no ocupe dos
-    huecos, antes de `reservarCupo` se consulta `GET /v1/profesores/{n}/reservas` y, si ya
-    hay una reserva de ese `proyectoId`, se reutiliza.
-
-    | Respuesta de profesorado | Consecuencia |
-    |---|---|
-    | 404 al validar (`obtenerProfesor`) | 422 `PROFESOR_INVALIDO` |
-    | 503, timeout o cortocircuito abierto al validar | 503 `PROFESORADO_NO_DISPONIBLE`; no se crea nada |
-    | 409 al reservar (cupo completo) | Asignación `CANCELADA` con `CUPO_AGOTADO` |
-    | 503, timeout o cortocircuito abierto al reservar | `CANCELADA` con `PROFESORADO_NO_DISPONIBLE` |
-    | 404 al liberar (compensación) | Se da por liberado: la compensación es idempotente |
-    | Cualquier otro error | `CANCELADA` con `ERROR_INTERNO` |
-
-    ### Proyectos (paso 3)
-
-    Usa `asignar` y `compensar-asignacion` de `proyectos.yaml`, con `Idempotency-Key` igual
-    al id de la asignación, de modo que reintentar el paso es seguro. La respuesta de
-    `asignar` incluye el dueño del proyecto, que se guarda como `alumnoId`.
-
-    | Respuesta de Proyectos | Consecuencia |
-    |---|---|
-    | 200 al asignar | Paso hecho; se guarda `alumnoId` |
-    | 404 o 409 al asignar (no existe o no está ENTREGADO) | `CANCELADA` con `PROYECTO_NO_ASIGNABLE` |
-    | 5xx, timeout o cortocircuito abierto al asignar | `CANCELADA` con `PROYECTOS_NO_DISPONIBLE` |
-    | 200 al compensar | Paso compensado (la operación es idempotente) |
-
-    ### Tareas (paso 4)
-
-    Usa `POST /interno/planes` con `{proyectoId, alumnoId}` de `tareas.yaml`
-    y, para compensar, `DELETE /interno/planes/{proyectoId}`.
-
-    | Respuesta de Tareas | Consecuencia |
-    |---|---|
-    | 201, o 200 si ya existía para ese alumno | Paso hecho |
-    | 409 (`PLAN_CONFLICTO`), 5xx, timeout o cortocircuito abierto | `CANCELADA` con `TAREAS_NO_DISPONIBLES` |
-    | 204 al eliminar (también si no existía) | Paso compensado |
-
-    ### Compensaciones que no se completan
-
-    Si una compensación falla porque el servicio no responde, se reintenta hasta lograrla
-    y la asignación sigue en `PENDIENTE` hasta que todas se han completado; entonces pasa a
-    `CANCELADA` y publica `AsignacionCancelada`. Así el sistema no queda a medias aunque
-    un servicio esté caído durante la compensación.
-
-    ## Convenciones comunes
-
-    - **Correlación:** el cliente puede enviar `X-Correlation-Id` (letras, números y
-      `. _ : -`, hasta 128 caracteres); si no lo envía o no es válido, se genera uno. Toda respuesta (también los errores) lo devuelve en la cabecera
-      `X-Correlation-Id`, y en el cuerpo de los errores.
-    - **Errores:** formato común `{code, message, correlationId}`. `code` es una constante
-      estable en MAYÚSCULAS_CON_GUIONES_BAJOS; `message` es legible.
-    - **Validación:** los errores de formato del cuerpo o de los parámetros responden
-      **400**. El **422** se reserva para el error semántico de un profesor inexistente o
-      que no es profesor. (Ojo en FastAPI: su validación responde 422 por defecto y hay
-      que reemplazarla por 400.)
-    - **Idempotencia:** `POST /asignaciones` exige `Idempotency-Key`. La misma clave con el
-      mismo cuerpo devuelve la respuesta original sin crear otra asignación; con otro
-      cuerpo, 409.
+  description: Registra qué profesor supervisa cada proyecto y orquesta la saga de asignación.
+    `POST /asignaciones` responde 202 con estado PENDIENTE y el resultado se consulta con
+    `GET /asignaciones/{asignacionId}`.
   contact:
     name: Equipo de la práctica final SOA
 servers:
@@ -580,7 +456,7 @@ components:
         secuencia:
           type: integer
           minimum: 0
-          description: Secuencia del último evento publicado para el proyecto (0 si ninguno).
+          description: Secuencia del último evento publicado de esta asignación (0 si ninguno). La numeración es por proyecto.
         pasos:
           type: array
           minItems: 5
