@@ -1,0 +1,9 @@
+# Archivos generados por Python en los servicios de sistemas
+**/__pycache__/
+**/*.py[cod]
+
+# Referencia compartida por los sistemas
+/referencia/
+
+# Instrucciones locales de sistemas
+/AGENTS.md
