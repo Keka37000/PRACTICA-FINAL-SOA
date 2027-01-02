@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,21 +16,23 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 import httpx
+import jwt
 from pydantic import ValidationError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from sistemas.tareas.estado_datos import (
     AsignacionDatos,
     EstadoDatos,
     PlanDatos,
 )
-from sistemas.tareas.esquemas import EventoAsignacionCancelada, NuevaTarea, Tarea
+from sistemas.tareas.validacion_datos import EventoAsignacionCancelada, NuevaTarea, Tarea
 from sistemas.tareas.tareas_server import (
     AlmacenJson,
     RespuestaSalud,
     UsuarioAutenticado,
     crear_aplicacion,
     obtener_usuario_autenticado,
-    seguridad_saga_pendiente,
 )
 
 
@@ -51,6 +54,60 @@ def firmar_evento(evento: dict[str, object], secreto: str) -> dict[str, object]:
 
 # Pruebas unitarias. No son todas de monento, pero para ir comprobando
 class PruebasTareas(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        clave_privada = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.jwt_privado = clave_privada.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
+        cls.jwt_publico = clave_privada.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode("utf-8")
+        clave_privada_ajena = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.jwt_privado_ajeno = clave_privada_ajena.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("utf-8")
+
+    def setUp(self) -> None:
+        self._jwt_entorno = patch.dict(
+            os.environ,
+            {
+                "JWT_PUBLIC_KEY_PEM": self.jwt_publico,
+                "JWT_ISSUER": "idp-pruebas-tareas",
+                "JWT_AUDIENCE": "plataforma-pruebas-tareas",
+            },
+        )
+        self._jwt_entorno.start()
+        self.addCleanup(self._jwt_entorno.stop)
+
+    def crear_token_jwt(
+        self,
+        sub: str = "prof-01",
+        role: str = "profesor",
+        scopes: tuple[str, ...] = ("tareas.read", "tareas.write"),
+        exp_offset: int = 3600,
+        issuer: str = "idp-pruebas-tareas",
+        audience: str = "plataforma-pruebas-tareas",
+        clave_privada_firma: str | None = None,
+    ) -> str:
+        return jwt.encode(
+            {
+                "sub": sub,
+                "role": role,
+                "scope": " ".join(scopes),
+                "iss": issuer,
+                "aud": audience,
+                "exp": int(time.time()) + exp_offset,
+            },
+            clave_privada_firma or self.jwt_privado,
+            algorithm="RS256",
+        )
+
     def autenticar_como(
         self,
         aplicacion: FastAPI,
@@ -173,42 +230,22 @@ class PruebasTareas(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_rutas_saga_rechazan_solicitudes_hasta_configurar_seguridad(self) -> None:
-        """Las rutas internas no quedan accesibles sin la integración de seguridad."""
-        aplicacion = crear_aplicacion()
-        transporte = httpx.ASGITransport(app=aplicacion)
-        async with httpx.AsyncClient(
-            transport=transporte,
-            base_url="http://testserver",
-        ) as cliente:
-            abrir = await cliente.post(
-                "/interno/planes",
-                headers={"X-Correlation-Id": "corr.saga-1"},
-                json={
-                    "proyectoId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-                    "alumnoId": "alum-03",
-                },
-            )
-            eliminar = await cliente.delete(
-                "/interno/planes/7c9e6679-7425-40de-944b-e07fc1f90ae7"
-            )
-
-        self.assertEqual(abrir.status_code, 503)
-        self.assertEqual(
-            abrir.json(),
-            {
-                "code": "SEGURIDAD_NO_CONFIGURADA",
-                "message": "La seguridad común de Tareas todavía no está configurada",
-                "correlationId": "corr.saga-1",
-            },
-        )
-        self.assertEqual(eliminar.status_code, 503)
-
-    async def test_rutas_saga_abren_idempotentemente_y_compensan_el_plan(self) -> None:
-        """La saga crea/reutiliza el plan y puede eliminarlo de forma repetible."""
+    async def test_rutas_saga_exigen_jwt_rol_servicio_y_scope(self) -> None:
+        """Las rutas de saga validan JWT y requieren el rol y scope contractuales."""
         with tempfile.TemporaryDirectory() as directorio:
             aplicacion = crear_aplicacion(Path(directorio) / "tareas.json")
-            aplicacion.dependency_overrides[seguridad_saga_pendiente] = lambda: None
+            token_profesor = self.crear_token_jwt(
+                scopes=("tareas.planes",),
+            )
+            token_sin_scope = self.crear_token_jwt(
+                role="servicio",
+                scopes=("tareas.read",),
+            )
+            token_servicio = self.crear_token_jwt(
+                sub="asignaciones",
+                role="servicio",
+                scopes=("tareas.planes",),
+            )
             transporte = httpx.ASGITransport(app=aplicacion)
 
             async with aplicacion.router.lifespan_context(aplicacion):
@@ -220,7 +257,69 @@ class PruebasTareas(unittest.IsolatedAsyncioTestCase):
                         "proyectoId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
                         "alumnoId": "alum-03",
                     }
-                    creado = await cliente.post("/interno/planes", json=cuerpo)
+                    sin_token = await cliente.post("/interno/planes", json=cuerpo)
+                    token_invalido = await cliente.post(
+                        "/interno/planes",
+                        headers={"Authorization": "Bearer token-de-prueba"},
+                        json=cuerpo,
+                    )
+                    rol_incorrecto = await cliente.post(
+                        "/interno/planes",
+                        headers={"Authorization": f"Bearer {token_profesor}"},
+                        json=cuerpo,
+                    )
+                    scope_incorrecto = await cliente.post(
+                        "/interno/planes",
+                        headers={"Authorization": f"Bearer {token_sin_scope}"},
+                        json=cuerpo,
+                    )
+                    creado = await cliente.post(
+                        "/interno/planes",
+                        headers={"Authorization": f"Bearer {token_servicio}"},
+                        json=cuerpo,
+                    )
+                    eliminado = await cliente.delete(
+                        f"/interno/planes/{cuerpo['proyectoId']}",
+                        headers={"Authorization": f"Bearer {token_servicio}"},
+                    )
+
+        self.assertEqual(sin_token.status_code, 401)
+        self.assertEqual(sin_token.json()["code"], "NO_AUTENTICADO")
+        self.assertEqual(token_invalido.status_code, 401)
+        self.assertEqual(token_invalido.json()["code"], "NO_AUTENTICADO")
+        self.assertEqual(rol_incorrecto.status_code, 403)
+        self.assertEqual(rol_incorrecto.json()["code"], "PERMISO_DENEGADO")
+        self.assertEqual(scope_incorrecto.status_code, 403)
+        self.assertEqual(scope_incorrecto.json()["code"], "PERMISO_DENEGADO")
+        self.assertEqual(creado.status_code, 201)
+        self.assertEqual(eliminado.status_code, 204)
+
+    async def test_rutas_saga_abren_idempotentemente_y_compensan_el_plan(self) -> None:
+        """La saga crea/reutiliza el plan y puede eliminarlo de forma repetible."""
+        with tempfile.TemporaryDirectory() as directorio:
+            aplicacion = crear_aplicacion(Path(directorio) / "tareas.json")
+            token_servicio = self.crear_token_jwt(
+                sub="asignaciones",
+                role="servicio",
+                scopes=("tareas.planes",),
+            )
+            cabeceras_servicio = {"Authorization": f"Bearer {token_servicio}"}
+            transporte = httpx.ASGITransport(app=aplicacion)
+
+            async with aplicacion.router.lifespan_context(aplicacion):
+                async with httpx.AsyncClient(
+                    transport=transporte,
+                    base_url="http://testserver",
+                ) as cliente:
+                    cuerpo = {
+                        "proyectoId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                        "alumnoId": "alum-03",
+                    }
+                    creado = await cliente.post(
+                        "/interno/planes",
+                        headers=cabeceras_servicio,
+                        json=cuerpo,
+                    )
 
                     def publicar_plan(estado: EstadoDatos) -> None:
                         plan = estado.planes[cuerpo["proyectoId"]]
@@ -237,16 +336,23 @@ class PruebasTareas(unittest.IsolatedAsyncioTestCase):
                         )
 
                     aplicacion.state.almacen.actualizar(publicar_plan)
-                    repetido = await cliente.post("/interno/planes", json=cuerpo)
+                    repetido = await cliente.post(
+                        "/interno/planes",
+                        headers=cabeceras_servicio,
+                        json=cuerpo,
+                    )
                     conflicto = await cliente.post(
                         "/interno/planes",
+                        headers=cabeceras_servicio,
                         json={**cuerpo, "alumnoId": "alum-02"},
                     )
                     eliminado = await cliente.delete(
-                        "/interno/planes/7c9e6679-7425-40de-944b-e07fc1f90ae7"
+                        "/interno/planes/7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                        headers=cabeceras_servicio,
                     )
                     eliminado_otra_vez = await cliente.delete(
-                        "/interno/planes/7c9e6679-7425-40de-944b-e07fc1f90ae7"
+                        "/interno/planes/7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                        headers=cabeceras_servicio,
                     )
 
             self.assertEqual(creado.status_code, 201)
@@ -268,31 +374,134 @@ class PruebasTareas(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(eliminado_otra_vez.status_code, 204)
             self.assertNotIn(cuerpo["proyectoId"], aplicacion.state.almacen.leer()["planes"])
 
-    async def test_rutas_publicas_fallan_cerrado_hasta_configurar_jwt(self) -> None:
-        """Las rutas públicas exigen bearer y no aceptan tokens sin verificación común."""
-        aplicacion = crear_aplicacion()
-        transporte = httpx.ASGITransport(app=aplicacion)
-        async with httpx.AsyncClient(
-            transport=transporte,
-            base_url="http://testserver",
-        ) as cliente:
-            sin_token = await cliente.get(
-                "/tareas",
-                params={"proyectoId": "7c9e6679-7425-40de-944b-e07fc1f90ae7"},
+    async def test_rutas_publicas_validan_jwt_localmente(self) -> None:
+        """Valida firma, emisor, audiencia, caducidad, scopes y rol desde JWT."""
+        proyecto_id = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+        with tempfile.TemporaryDirectory() as directorio:
+            aplicacion = crear_aplicacion(Path(directorio) / "tareas.json")
+            transporte = httpx.ASGITransport(app=aplicacion)
+            token_profesor = self.crear_token_jwt(scopes=("tareas.read",))
+            token_alumno = self.crear_token_jwt(
+                sub="alum-03",
+                role="alumno",
+                scopes=("tareas.read",),
             )
-            token_sin_verificar = await cliente.get(
-                "/tareas",
-                params={"proyectoId": "7c9e6679-7425-40de-944b-e07fc1f90ae7"},
-                headers={"Authorization": "Bearer token-de-prueba"},
+            token_admin = self.crear_token_jwt(
+                sub="admin-01",
+                role="admin",
+                scopes=("tareas.read",),
             )
+            token_sin_scope = self.crear_token_jwt(scopes=("tareas.write",))
+            token_caducado = self.crear_token_jwt(exp_offset=-1)
+            token_otra_audiencia = self.crear_token_jwt(
+                audience="otra-audiencia",
+            )
+            token_otro_emisor = self.crear_token_jwt(
+                issuer="otro-emisor",
+            )
+            token_otra_firma = self.crear_token_jwt(
+                clave_privada_firma=self.jwt_privado_ajeno,
+            )
+
+            async with aplicacion.router.lifespan_context(aplicacion):
+                self.guardar_plan(
+                    aplicacion,
+                    proyecto_id,
+                    "alum-03",
+                    "prof-01",
+                    "PUBLICADO",
+                )
+                async with httpx.AsyncClient(
+                    transport=transporte,
+                    base_url="http://testserver",
+                ) as cliente:
+                    sin_token = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                    )
+                    token_invalido = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": "Bearer token-de-prueba"},
+                    )
+                    caducado = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_caducado}"},
+                    )
+                    audiencia_invalida = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_otra_audiencia}"},
+                    )
+                    emisor_invalido = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_otro_emisor}"},
+                    )
+                    firma_invalida = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_otra_firma}"},
+                    )
+                    sin_scope = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_sin_scope}"},
+                    )
+                    admin = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_admin}"},
+                    )
+                    profesor = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_profesor}"},
+                    )
+                    alumno = await cliente.get(
+                        "/tareas",
+                        params={"proyectoId": proyecto_id},
+                        headers={"Authorization": f"Bearer {token_alumno}"},
+                    )
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "JWT_PUBLIC_KEY_PEM": "",
+                            "JWT_ISSUER": "",
+                            "JWT_AUDIENCE": "",
+                        },
+                    ):
+                        sin_configurar = await cliente.get(
+                            "/tareas",
+                            params={"proyectoId": proyecto_id},
+                            headers={"Authorization": f"Bearer {token_profesor}"},
+                        )
+                    with patch.dict(
+                        os.environ,
+                        {"JWT_PUBLIC_KEY_PEM": "clave-no-valida"},
+                    ):
+                        clave_malformada = await cliente.get(
+                            "/tareas",
+                            params={"proyectoId": proyecto_id},
+                            headers={"Authorization": f"Bearer {token_profesor}"},
+                        )
 
         self.assertEqual(sin_token.status_code, 401)
         self.assertEqual(sin_token.json()["code"], "NO_AUTENTICADO")
-        self.assertEqual(token_sin_verificar.status_code, 503)
-        self.assertEqual(
-            token_sin_verificar.json()["code"],
-            "SEGURIDAD_NO_CONFIGURADA",
-        )
+        self.assertEqual(token_invalido.status_code, 401)
+        self.assertEqual(caducado.status_code, 401)
+        self.assertEqual(audiencia_invalida.status_code, 401)
+        self.assertEqual(emisor_invalido.status_code, 401)
+        self.assertEqual(firma_invalida.status_code, 401)
+        self.assertEqual(sin_scope.status_code, 403)
+        self.assertEqual(admin.status_code, 403)
+        self.assertEqual(profesor.status_code, 200)
+        self.assertEqual(alumno.status_code, 200)
+        self.assertEqual(sin_configurar.status_code, 503)
+        self.assertEqual(sin_configurar.json()["code"], "SEGURIDAD_NO_CONFIGURADA")
+        self.assertEqual(clave_malformada.status_code, 503)
+        self.assertEqual(clave_malformada.json()["code"], "SEGURIDAD_NO_CONFIGURADA")
 
     async def test_crear_tarea_idempotente_y_prioriza_la_clave_al_estado(self) -> None:
         """Reproduce la respuesta original aunque el plan se publique después."""

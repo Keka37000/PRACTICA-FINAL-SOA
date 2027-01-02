@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .esquemas import NotificacionTerminarProyecto, Tarea
+from .validacion_datos import NotificacionTerminarProyecto, Tarea
 
 
 # Exige secuencias positivas en los registros de eventos.

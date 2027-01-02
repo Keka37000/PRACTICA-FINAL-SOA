@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -13,6 +14,7 @@ from typing import AsyncGenerator, Callable, TypeVar
 from uuid import UUID, uuid4
 
 import uvicorn
+import jwt
 from fastapi import (
     Depends,
     FastAPI,
@@ -35,7 +37,7 @@ from .estado_datos import (
     PlanDatos,
     RegistroIdempotencia,
 )
-from .esquemas import (
+from .validacion_datos import (
     ErrorRespuesta,
     EventoAsignacion,
     EventoProyectoAsignado,
@@ -49,6 +51,7 @@ from .esquemas import (
 
 
 _PATRON_ID_CORRELACION = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_LOGGER = logging.getLogger("tareas")
 # Conserva el tipo de retorno de la operación recibida por el almacén.
 _TipoResultado = TypeVar("_TipoResultado")
 _ESQUEMA_BEARER = HTTPBearer(auto_error=False, scheme_name="bearerAuth")
@@ -61,18 +64,7 @@ class UsuarioAutenticado:
     scopes: frozenset[str]
 
 
-# Mantiene cerradas las rutas de saga hasta integrar la librería común de seguridad.
-def seguridad_saga_pendiente() -> None:
-    raise HTTPException(
-        status_code=503,
-        detail={
-            "code": "SEGURIDAD_NO_CONFIGURADA",
-            "message": "La seguridad común de Tareas todavía no está configurada",
-        },
-    )
-
-
-# TODO: Sustituir esta dependencia temporal por la librería común de seguridad.
+# Verifica localmente los JWT emitidos por el IdP hasta que exista el módulo compartido.
 def obtener_usuario_autenticado(
     credenciales: HTTPAuthorizationCredentials | None = Depends(_ESQUEMA_BEARER),
 ) -> UsuarioAutenticado:
@@ -84,13 +76,69 @@ def obtener_usuario_autenticado(
                 "message": "Se requiere un token Bearer válido",
             },
         )
-    raise HTTPException(
-        status_code=503,
-        detail={
-            "code": "SEGURIDAD_NO_CONFIGURADA",
-            "message": "La validación JWT común de Tareas todavía no está configurada",
-        },
-    )
+    clave_publica = os.environ.get("JWT_PUBLIC_KEY_PEM")
+    emisor = os.environ.get("JWT_ISSUER")
+    audiencia = os.environ.get("JWT_AUDIENCE")
+    if not clave_publica or not emisor or not audiencia:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "SEGURIDAD_NO_CONFIGURADA",
+                "message": "Falta configurar la clave pública o los datos del emisor JWT",
+            },
+        )
+
+    try:
+        claims = jwt.decode(
+            credenciales.credentials,
+            clave_publica,
+            algorithms=["RS256"],
+            issuer=emisor,
+            audience=audiencia,
+            options={"require": ["sub", "role", "scope", "iss", "aud", "exp"]},
+        )
+    except jwt.InvalidTokenError as error:
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "code": "NO_AUTENTICADO",
+                "message": "El token Bearer no es válido",
+            },
+        ) from error
+    except jwt.PyJWTError as error:
+        _LOGGER.exception("No se pudo verificar el JWT por un error de configuración")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "SEGURIDAD_NO_CONFIGURADA",
+                "message": "No se pudo verificar la configuración JWT",
+            },
+        ) from error
+
+    sub = claims.get("sub")
+    role = claims.get("role")
+    scope = claims.get("scope")
+    if not isinstance(sub, str) or not sub or not isinstance(role, str) or not role:
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "code": "NO_AUTENTICADO",
+                "message": "El token no contiene claims válidas",
+            },
+        )
+    if isinstance(scope, str):
+        scopes = frozenset(scope.split())
+    elif isinstance(scope, list) and all(isinstance(item, str) for item in scope):
+        scopes = frozenset(scope)
+    else:
+        raise HTTPException(
+            status_code=401,
+            detail={
+                "code": "NO_AUTENTICADO",
+                "message": "El token no contiene scopes válidos",
+            },
+        )
+    return UsuarioAutenticado(sub=sub, role=role, scopes=scopes)
 
 
 def _exigir_scope(usuario: UsuarioAutenticado, scope: str) -> None:
@@ -102,6 +150,22 @@ def _exigir_scope(usuario: UsuarioAutenticado, scope: str) -> None:
                 "message": "El usuario no tiene el permiso requerido",
             },
         )
+
+
+# Solo permite a servicios internos abrir o compensar planes de la saga.
+def obtener_usuario_servicio(
+    usuario: UsuarioAutenticado = Depends(obtener_usuario_autenticado),
+) -> UsuarioAutenticado:
+    if usuario.role != "servicio":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "PERMISO_DENEGADO",
+                "message": "Solo un servicio puede ejecutar esta operación",
+            },
+        )
+    _exigir_scope(usuario, "tareas.planes")
+    return usuario
 
 
 def _exigir_profesor_asignado(
@@ -321,7 +385,7 @@ def crear_aplicacion(ruta_datos: Path | None = None):
     )
     app.state.almacen = almacen
     app.state.secreto_hmac = os.environ.get("HMAC_SECRET")
-    # TODO: Sustituir la dependencia cerrada por la librería común de seguridad.
+    # La validación JWT local es temporal, mientras se implementa la biblioteca compartida.
 
     @app.exception_handler(HTTPException)
     async def gestionar_error_http(peticion: Request, error: HTTPException) -> JSONResponse:
@@ -360,8 +424,10 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         "/tareas",
         response_model=Plan,
         responses={
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
             403: {"model": ErrorRespuesta, "description": "Permiso denegado."},
             404: {"model": ErrorRespuesta, "description": "El plan no existe o no está publicado."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
         },
         operation_id="obtenerPlan",
     )
@@ -418,8 +484,10 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         response_model=Tarea,
         status_code=201,
         responses={
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
             403: {"model": ErrorRespuesta, "description": "Permiso denegado."},
             409: {"model": ErrorRespuesta, "description": "Conflicto de plan o idempotencia."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
         },
         operation_id="crearTarea",
     )
@@ -502,9 +570,11 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         response_model=Plan,
         operation_id="publicarPlan",
         responses={
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
             403: {"model": ErrorRespuesta, "description": "Permiso denegado."},
             404: {"model": ErrorRespuesta, "description": "El plan no existe."},
             409: {"model": ErrorRespuesta, "description": "El plan no contiene tareas."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
         },
     )
     def publicar_plan(
@@ -543,9 +613,11 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         response_model=Tarea,
         operation_id="completarTarea",
         responses={
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
             403: {"model": ErrorRespuesta, "description": "Permiso denegado."},
             404: {"model": ErrorRespuesta, "description": "La tarea no existe."},
             409: {"model": ErrorRespuesta, "description": "El plan no está publicado."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
         },
     )
     def completar_tarea(
@@ -610,10 +682,13 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         status_code=201,
         responses={
             200: {"model": Plan, "description": "El plan ya existía para ese alumno."},
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
+            403: {"model": ErrorRespuesta, "description": "El token no es de servicio o no tiene scope."},
             409: {"model": ErrorRespuesta, "description": "El plan pertenece a otro alumno."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
         },
         operation_id="abrirPlan",
-        dependencies=[Depends(seguridad_saga_pendiente)],
+        dependencies=[Depends(obtener_usuario_servicio)],
     )
     def abrir_plan(nuevo_plan: NuevoPlan, respuesta: Response) -> Plan:
         def abrir_en_estado(estado: EstadoDatos) -> tuple[int, PlanDatos]:
@@ -646,7 +721,13 @@ def crear_aplicacion(ruta_datos: Path | None = None):
         "/interno/planes/{proyectoId}",
         status_code=204,
         operation_id="eliminarPlan",
-        dependencies=[Depends(seguridad_saga_pendiente)],
+        dependencies=[Depends(obtener_usuario_servicio)],
+        responses={
+            400: {"model": ErrorRespuesta, "description": "Datos no válidos."},
+            401: {"model": ErrorRespuesta, "description": "Token ausente o inválido."},
+            403: {"model": ErrorRespuesta, "description": "El token no es de servicio o no tiene scope."},
+            503: {"model": ErrorRespuesta, "description": "Configuración JWT no disponible."},
+        },
     )
     def eliminar_plan(
         proyecto_id: UUID = FastAPIPath(alias="proyectoId"),

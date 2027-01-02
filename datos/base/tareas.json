@@ -1,0 +1,70 @@
+{
+  "planes": {
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7": {
+      "proyecto_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "alumno_id": "alum-03",
+      "estado": "PUBLICADO",
+      "tareas": [
+        {
+          "id": "c1a7f3e2-4b90-4d6a-8f25-6e3d9b0a7c51",
+          "proyecto_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+          "titulo": "Redactar la memoria",
+          "descripcion": "Preparar el primer borrador de la memoria del proyecto.",
+          "completada": true,
+          "creada_en": "2026-12-11T09:00:00Z"
+        },
+        {
+          "id": "d2b8a4f3-5c01-4e79-9a36-7f4e0b1c8d62",
+          "proyecto_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+          "titulo": "Preparar la presentación",
+          "descripcion": "Crear las diapositivas finales y ensayar la exposición.",
+          "completada": false,
+          "creada_en": "2026-12-12T10:30:00Z"
+        }
+      ]
+    },
+    "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96": {
+      "proyecto_id": "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96",
+      "alumno_id": "alum-02",
+      "estado": "PREPARACION",
+      "tareas": [
+        {
+          "id": "e3c9b5a4-6d12-4f80-ab47-8a5f1c2d9e73",
+          "proyecto_id": "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96",
+          "titulo": "Definir el alcance",
+          "descripcion": "Documentar los objetivos y los requisitos iniciales.",
+          "completada": false,
+          "creada_en": "2026-12-13T11:15:00Z"
+        }
+      ]
+    }
+  },
+  "claves_idempotencia": {},
+  "copia_asignaciones": {
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7": {
+      "profesor_id": "prof-01",
+      "asignacion_id": "3f2b8c1e-5d4a-4e7b-9a61-0c8d2f7e1b44"
+    },
+    "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96": {
+      "profesor_id": "prof-02",
+      "asignacion_id": "9a4e1d70-2b8c-4f35-a7d6-5e0c3b19f822"
+    }
+  },
+  "eventos_procesados": {
+    "0b6c2f1e-7a3d-4c58-9e41-5d8a1f3b6c70": {
+      "tipo": "ProyectoAsignado",
+      "proyecto_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "secuencia": 1
+    },
+    "1c7d3e2f-8b4a-5d69-af52-6e9b2f4c7d81": {
+      "tipo": "ProyectoAsignado",
+      "proyecto_id": "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96",
+      "secuencia": 1
+    }
+  },
+  "secuencias_por_proyecto": {
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7": 1,
+    "1b7d4c20-9e53-4a6f-8c12-d3f5a0e78b96": 1
+  },
+  "notificaciones_pendientes": {}
+}
